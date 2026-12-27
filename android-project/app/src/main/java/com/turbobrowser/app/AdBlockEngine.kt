@@ -32,7 +32,6 @@ object AdBlockEngine {
         "ssl.google-analytics.com",
         "fundingchoicesmessages.google.com",
         "ads.youtube.com",
-        "jnn-pa.googleapis.com",
         "adnxs.com",
         "pubmatic.com",
         "ads.pubmatic.com",
@@ -116,9 +115,7 @@ object AdBlockEngine {
         "/doubleclick/",
         "doubleclick.net",
         "/api/stats/ads",
-        "/api/stats/atr",
         "/ptracking",
-        "/get_midroll_info",
         "/pcs/activeview",
         "/ad_status",
         "/adclick",
@@ -150,7 +147,7 @@ object AdBlockEngine {
         val fullUrl = uri.toString().lowercase()
         // Never break legitimate YouTube video streams; only block tagged ad requests
         if (host.endsWith("googlevideo.com")) {
-            if (fullUrl.contains("adformat=") || fullUrl.contains("&oad=") || fullUrl.contains("&ctier=l")) {
+            if (fullUrl.contains("adformat=") || fullUrl.contains("&oad=")) {
                 blockedCount += 1
                 return true
             }
@@ -200,10 +197,6 @@ object AdBlockEngine {
                 'ytm-ad-slot-renderer',
                 'ad-slot-renderer',
                 'ytd-enforcement-message-view-model',
-                '.ytp-ad-overlay-container',
-                '.ytp-ad-message-container',
-                '.ytp-ad-module',
-                '.ytp-ad-image-overlay',
                 'ytm-mealbar-promo-renderer',
                 '.promoted-sparkles-text-search-root-container'
             ].join(',') + '{ display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; opacity: 0 !important; pointer-events: none !important; }';
@@ -246,23 +239,12 @@ object AdBlockEngine {
             } catch (e) {}
 
             try {
-                var origParse = JSON.parse;
-                JSON.parse = function(text, reviver) {
-                    var parsed = origParse.call(this, text, reviver);
-                    if (parsed && typeof parsed === 'object' && (parsed.adPlacements || parsed.playerAds || parsed.adSlots)) {
-                        stripAdsObj(parsed);
-                    }
-                    return parsed;
-                };
-            } catch (e) {}
-
-            try {
                 var origFetch = window.fetch;
                 if (typeof origFetch === 'function') {
                     window.fetch = function() {
                         var urlArg = arguments[0];
                         var urlStr = typeof urlArg === 'string' ? urlArg : (urlArg && urlArg.url ? urlArg.url : '');
-                        var isAdPing = /\/pagead\/|\/api\/stats\/ads|\/ptracking|\/get_midroll_info|doubleclick|googlesyndication/i.test(urlStr);
+                        var isAdPing = /\/pagead\/|\/api\/stats\/ads|\/ptracking|doubleclick|googlesyndication/i.test(urlStr);
                         if (isAdPing) {
                             return Promise.resolve(new Response('', { status: 204 }));
                         }
@@ -288,7 +270,7 @@ object AdBlockEngine {
 
             function cleanYouTubeAds() {
                 try {
-                    // Auto-click any skip button immediately
+                    // Auto-click any visible skip button immediately
                     var skipSelectors = [
                         '.ytp-ad-skip-button',
                         '.ytp-ad-skip-button-modern',
@@ -305,11 +287,11 @@ object AdBlockEngine {
                         }
                     }
 
-                    // Fast-forward active in-stream video ads silently
-                    var player = document.querySelector('.html5-video-player, #movie_player');
-                    var video = document.querySelector('video');
-                    var isAdPlaying = (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')))
-                        || !!document.querySelector('.ytp-ad-player-overlay, .ytp-ad-preview-container, .ytp-ad-skip-button-slot');
+                    // Strict check: only treat as an active ad when the player itself marks ad-showing/ad-interrupting
+                    // (Avoid false-positives from persistent DOM nodes like .ytp-ad-skip-button-slot)
+                    var player = document.querySelector('#movie_player, .html5-video-player');
+                    var video = player ? player.querySelector('video') : document.querySelector('video');
+                    var isAdPlaying = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
 
                     if (video && isAdPlaying) {
                         if (!wasAdMuted) {
@@ -317,9 +299,13 @@ object AdBlockEngine {
                             wasAdMuted = true;
                         }
                         video.muted = true;
-                        video.playbackRate = 16;
-                        if (isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.1) {
-                            video.currentTime = video.duration;
+                        // Only skip forward when ad metadata is actually loaded and duration looks like an ad (<= 10 min)
+                        if (video.readyState >= 2 && isFinite(video.duration) && video.duration > 0 && video.duration <= 600) {
+                            video.playbackRate = 16;
+                            var targetTime = Math.max(0, video.duration - 0.05);
+                            if (video.currentTime < targetTime) {
+                                video.currentTime = targetTime;
+                            }
                         }
                     } else if (video && wasAdMuted) {
                         wasAdMuted = false;
@@ -341,11 +327,7 @@ object AdBlockEngine {
             }
 
             cleanYouTubeAds();
-            setInterval(cleanYouTubeAds, 220);
-            try {
-                var obs = new MutationObserver(cleanYouTubeAds);
-                obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
-            } catch (e) {}
+            setInterval(cleanYouTubeAds, 450);
         })();
     """.trimIndent()
 

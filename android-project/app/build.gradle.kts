@@ -11,8 +11,8 @@ android {
         applicationId = "com.turbobrowser.v3"
         minSdk = 24
         targetSdk = 34
-        versionCode = 32
-        versionName = "3.2.0"
+        versionCode = 33
+        versionName = "3.3.0"
 
         ndk {
             abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
