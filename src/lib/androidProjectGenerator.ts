@@ -102,11 +102,13 @@ export function generateAndroidProjectFiles(
   const workflowYaml = workflowRaw
     .replaceAll('Build TurboBrowser APK', `Build ${appName} APK`)
     .replaceAll('Upload TurboBrowser APK', `Upload ${appName} APK`)
-    .replaceAll('TurboBrowser-v3-apk', `${safeSlug}-v3-apk`)
-    .replaceAll('TurboBrowser-v3-NEW.apk', `${safeSlug}-v3-NEW.apk`)
-    .replaceAll('TurboBrowser-v2.1-debug-apk', `${safeSlug}-v3-apk`)
-    .replaceAll('TurboBrowser-v2-debug-apk', `${safeSlug}-v3-apk`)
-    .replaceAll('TurboBrowser-debug-apk', `${safeSlug}-v3-apk`);
+    .replaceAll('TurboBrowser-v3.1-apk', `${safeSlug}-v3.1-apk`)
+    .replaceAll('TurboBrowser-v3.1-NEW.apk', `${safeSlug}-v3.1-NEW.apk`)
+    .replaceAll('TurboBrowser-v3-apk', `${safeSlug}-v3.1-apk`)
+    .replaceAll('TurboBrowser-v3-NEW.apk', `${safeSlug}-v3.1-NEW.apk`)
+    .replaceAll('TurboBrowser-v2.1-debug-apk', `${safeSlug}-v3.1-apk`)
+    .replaceAll('TurboBrowser-v2-debug-apk', `${safeSlug}-v3.1-apk`)
+    .replaceAll('TurboBrowser-debug-apk', `${safeSlug}-v3.1-apk`);
 
   const kotlinFiles: GeneratedFile[] = Object.entries(kotlinModules)
     .sort(([a], [b]) => {

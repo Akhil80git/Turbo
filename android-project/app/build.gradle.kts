@@ -11,8 +11,8 @@ android {
         applicationId = "com.turbobrowser.v3"
         minSdk = 24
         targetSdk = 34
-        versionCode = 30
-        versionName = "3.0.0"
+        versionCode = 31
+        versionName = "3.1.0"
 
         ndk {
             abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
@@ -59,7 +59,8 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.webkit:webkit:1.11.0")
 
-    // Embedded yt-dlp + QuickJS + FFmpeg for universal 1000+ site Video & MP3/M4A Music downloads
+    // Embedded yt-dlp + QuickJS + FFmpeg + aria2c (16-connection ultra-fast resumable movie downloader)
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlVersion")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlVersion")
+    implementation("io.github.junkfood02.youtubedl-android:aria2c:$youtubedlVersion")
 }

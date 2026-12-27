@@ -12,8 +12,11 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.StatFs
 import android.provider.MediaStore
 import android.webkit.CookieManager
+import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -97,10 +100,12 @@ object TurboSaverEngine {
 
     private val initLock = Any()
     @Volatile private var ytDlpInitialized = false
+    @Volatile private var aria2cInitialized = false
     @Volatile private var ytDlpInitializing = false
     @Volatile private var activeYtDlpProcessId: String? = null
 
     fun isYtDlpReady(): Boolean = ytDlpInitialized
+    fun isAria2cReady(): Boolean = aria2cInitialized
 
     fun warmUpEngineAsync(context: Context) {
         if (ytDlpInitialized || ytDlpInitializing) return
@@ -121,6 +126,12 @@ object TurboSaverEngine {
                 try {
                     FFmpeg.getInstance().init(appCtx)
                 } catch (_: Exception) {
+                }
+                try {
+                    Aria2c.getInstance().init(appCtx)
+                    aria2cInitialized = true
+                } catch (_: Exception) {
+                    aria2cInitialized = false
                 }
                 ytDlpInitialized = true
                 true
@@ -192,7 +203,7 @@ object TurboSaverEngine {
 
     fun isDirectMediaUrl(url: String): Boolean {
         val clean = url.lowercase().substringBefore("?").substringBefore("#")
-        return listOf(".mp4", ".mov", ".mkv", ".webm", ".mp3", ".m4a", ".wav", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf")
+        return listOf(".mp4", ".mov", ".mkv", ".webm", ".avi", ".ts", ".m3u8", ".mpd", ".mp3", ".m4a", ".wav", ".flac", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf")
             .any { clean.endsWith(it) }
     }
 
@@ -357,11 +368,48 @@ object TurboSaverEngine {
         val cleanPath = cleaned.substringBefore("?").substringBefore("#")
         val fileName = cleanPath.substringAfterLast("/").ifBlank { "media_file" }
         val ext = cleanPath.substringAfterLast(".", "bin").lowercase()
+        val isStreamManifest = ext == "m3u8" || ext == "mpd"
+        if (isStreamManifest) {
+            return SaverResolveResult(
+                sourceUrl = url,
+                platform = "Movie / Stream",
+                title = fileName.substringBeforeLast(".").ifBlank { "Streaming Video" },
+                thumbnailUrl = "",
+                options = listOf(
+                    SaverMediaOption(
+                        label = "Full HD Video (MP4 · Fast aria2c + FFmpeg)",
+                        url = url,
+                        extension = "mp4",
+                        mimeType = "video/mp4",
+                        useYtDlp = true,
+                        ytDlpMode = "video_best"
+                    ),
+                    SaverMediaOption(
+                        label = "Full Video 720p (MP4 · Fast)",
+                        url = url,
+                        extension = "mp4",
+                        mimeType = "video/mp4",
+                        useYtDlp = true,
+                        ytDlpMode = "video_720"
+                    ),
+                    SaverMediaOption(
+                        label = "Audio Only (MP3 · Best Quality)",
+                        url = url,
+                        extension = "mp3",
+                        mimeType = "audio/mpeg",
+                        isAudio = true,
+                        useYtDlp = true,
+                        ytDlpMode = "audio_mp3"
+                    )
+                )
+            )
+        }
         val mime = when (ext) {
-            "mp4", "mov", "mkv", "webm" -> "video/$ext"
+            "mp4", "mov", "mkv", "webm", "avi", "ts" -> "video/$ext"
             "mp3" -> "audio/mpeg"
             "m4a" -> "audio/mp4"
             "wav" -> "audio/wav"
+            "flac" -> "audio/flac"
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
@@ -370,17 +418,32 @@ object TurboSaverEngine {
             else -> "application/octet-stream"
         }
         val label = when {
-            mime.startsWith("video/") -> "Download Video (${ext.uppercase()})"
-            mime.startsWith("audio/") -> "Download Audio (${ext.uppercase()})"
+            mime.startsWith("video/") -> "Download Video (${ext.uppercase()} · Resumable)"
+            mime.startsWith("audio/") -> "Download Audio (${ext.uppercase()} · Resumable)"
             mime.startsWith("image/") -> "Download Image (${ext.uppercase()})"
-            else -> "Download File (${ext.uppercase()})"
+            else -> "Download File (${ext.uppercase()} · Resumable)"
+        }
+        val opts = mutableListOf(
+            SaverMediaOption(label, cleaned, ext, mime, isAudio = mime.startsWith("audio/"), allowCookieFallback = true)
+        )
+        if (mime.startsWith("video/")) {
+            opts.add(
+                SaverMediaOption(
+                    label = "Turbo 16x Download (Large Movie · aria2c)",
+                    url = url,
+                    extension = ext,
+                    mimeType = mime,
+                    useYtDlp = true,
+                    ytDlpMode = "direct_aria2"
+                )
+            )
         }
         return SaverResolveResult(
             sourceUrl = url,
             platform = platform,
             title = fileName,
             thumbnailUrl = if (mime.startsWith("image/")) cleaned else "",
-            options = listOf(SaverMediaOption(label, cleaned, ext, mime, isAudio = mime.startsWith("audio/"), allowCookieFallback = true))
+            options = opts
         )
     }
 
@@ -1648,10 +1711,269 @@ object TurboSaverEngine {
     }
 
     /**
-     * Real in-app downloader replacing buggy Android DownloadManager!
-     * - Supports direct + 2 MB chunked HTTP Range downloads (defeats YouTube 403/throttling).
-     * - Automatically merges separate YouTube H.264 video + M4A audio into a single playable MP4 using MediaMuxer!
-     * - Saves directly to Downloads/TurboSaver/ using MediaStore (Android 10+) or public storage (Android 7-9).
+     * Picks external app files dir for huge 1–4+ GB movies so Android cache quotas never wipe partial files.
+     */
+    private fun getStagingTempDir(context: Context): File {
+        val extBase = try {
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.getExternalFilesDir(null)
+        } catch (_: Exception) {
+            null
+        }
+        val chosen = File(extBase ?: context.cacheDir, "turborun")
+        if (!chosen.exists()) chosen.mkdirs()
+        // Opportunistically clean orphaned staging files older than 24h so storage stays tidy
+        try {
+            val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            chosen.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff) f.delete()
+            }
+        } catch (_: Exception) {
+        }
+        return chosen
+    }
+
+    private fun availableBytesAt(dir: File): Long {
+        return try {
+            val stat = StatFs(dir.absolutePath)
+            stat.availableBytes
+        } catch (_: Exception) {
+            Long.MAX_VALUE
+        }
+    }
+
+    private fun acquireDownloadWakeLock(context: Context): PowerManager.WakeLock? {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return null
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TurboBrowser:MovieDownloadLock").apply {
+                setReferenceCounted(false)
+                acquire(60L * 60L * 1000L) // Up to 60 minutes for huge movies
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun mimeForExt(ext: String, isAudio: Boolean, fallback: String): String = when (ext.lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "webm" -> if (isAudio) "audio/webm" else "video/webm"
+        "mkv" -> "video/x-matroska"
+        "avi" -> "video/x-msvideo"
+        "ts" -> "video/mp2t"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "opus", "ogg" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        "flac" -> "audio/flac"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        else -> fallback
+    }
+
+    /**
+     * 3-Tier Ultra-Fast, Zero-Error Universal Downloader powered by yt-dlp + aria2c (16x) + FFmpeg:
+     * Tier 1: yt-dlp + aria2c 16-connection resumable (super fast for huge movies!)
+     * Tier 2: yt-dlp native multi-fragment downloader (infinite retries, auto-resume)
+     * Tier 3: yt-dlp safe single-stream fallback (no fragile merge step)
+     */
+    private fun executeYtDlpDownload(
+        context: Context,
+        targetUrl: String,
+        title: String,
+        safeName: String,
+        stamp: Long,
+        tempDir: File,
+        mode: String,
+        fallbackExt: String,
+        fallbackMime: String,
+        isAudioTarget: Boolean,
+        cancelFlag: AtomicBoolean,
+        emitProgress: (stage: String, pct: Int, dl: Long, tot: Long) -> Unit
+    ): SaverDownloadResult {
+        val ready = ensureYtDlpReady(context.applicationContext)
+        if (!ready) {
+            return SaverDownloadResult(
+                false,
+                errorMessage = "Universal download engine could not initialize on this device."
+            )
+        }
+        if (cancelFlag.get()) {
+            return SaverDownloadResult(false, errorMessage = "Download cancelled.")
+        }
+
+        val outPrefix = "ytdlp_${stamp}_"
+        val cookieForSite = getSafeCookie(targetUrl)
+
+        data class Tier(val name: String, val useAria2: Boolean, val safeSingleStream: Boolean, val withCookie: Boolean)
+        val tiers = buildList {
+            if (aria2cInitialized) {
+                add(Tier("aria2c 16x Turbo", useAria2 = true, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
+            }
+            add(Tier("Resumable Native", useAria2 = false, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
+            if (!isAudioTarget) {
+                add(Tier("Safe Single-Stream", useAria2 = false, safeSingleStream = true, withCookie = false))
+            } else {
+                add(Tier("Safe Audio Fallback", useAria2 = false, safeSingleStream = true, withCookie = false))
+            }
+        }
+
+        var lastErr = "Could not download media stream."
+        for ((idx, tier) in tiers.withIndex()) {
+            if (cancelFlag.get()) {
+                tempDir.listFiles()?.filter { it.name.startsWith(outPrefix) }?.forEach { try { it.delete() } catch (_: Exception) {} }
+                return SaverDownloadResult(false, errorMessage = "Download cancelled.")
+            }
+
+            val processId = "turbo_dl_${stamp}_$idx"
+            activeYtDlpProcessId = processId
+            val stagePrefix = when {
+                idx == 0 && tier.useAria2 -> "Turbo 16x"
+                idx == 0 -> "Fast Engine"
+                else -> "Auto-Retry ${idx}"
+            }
+            emitProgress(
+                if (isAudioTarget) "$stagePrefix: Preparing full audio..." else "$stagePrefix: Preparing full video...",
+                2,
+                0L,
+                0L
+            )
+
+            val request = YoutubeDLRequest(targetUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-mtime")
+                addOption("--restrict-filenames")
+                addOption("--no-check-certificates")
+                addOption("--continue")
+                addOption("--ignore-errors")
+                addOption("--retries", "infinite")
+                addOption("--fragment-retries", "infinite")
+                addOption("--file-access-retries", "10")
+                addOption("--socket-timeout", "45")
+                addOption("--retry-sleep", "2")
+                addOption("--fixup", "warn")
+                addOption("--force-overwrites")
+                // Keep output path clean ASCII so huge movie titles with emoji/special chars never fail!
+                addOption("-o", File(tempDir, "${outPrefix}media.%(ext)s").absolutePath)
+
+                if (tier.useAria2) {
+                    addOption("--downloader", "libaria2c.so")
+                    addOption(
+                        "--downloader-args",
+                        "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --continue=true --max-tries=15 --retry-wait=3 --timeout=60 --connect-timeout=30 --min-split-size=1M"
+                    )
+                } else {
+                    addOption("--concurrent-fragments", "8")
+                    addOption("--http-chunk-size", "10M")
+                }
+
+                if (tier.withCookie && cookieForSite.isNotBlank()) {
+                    addOption("--add-header", "Cookie:$cookieForSite")
+                }
+
+                when {
+                    mode == "direct_aria2" -> {
+                        // Download direct file as-is without re-encoding
+                        addOption("-f", "best/b")
+                    }
+                    mode == "video_720" && !tier.safeSingleStream -> {
+                        addOption("-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b")
+                        addOption("--merge-output-format", "mp4")
+                    }
+                    mode == "audio_mp3" -> {
+                        addOption("-x")
+                        addOption("--audio-format", "mp3")
+                        addOption("--audio-quality", "0")
+                    }
+                    mode == "audio_m4a" -> {
+                        addOption("-x")
+                        addOption("--audio-format", "m4a")
+                        addOption("--audio-quality", "0")
+                    }
+                    tier.safeSingleStream && !isAudioTarget -> {
+                        addOption("-f", "b[ext=mp4]/b")
+                    }
+                    tier.safeSingleStream && isAudioTarget -> {
+                        addOption("-f", "ba/b")
+                    }
+                    else -> {
+                        addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b")
+                        addOption("--merge-output-format", "mp4")
+                    }
+                }
+            }
+
+            var lastProgressEmit = 0L
+            try {
+                YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                    if (cancelFlag.get()) return@execute
+                    val now = System.currentTimeMillis()
+                    if (now - lastProgressEmit >= 180L || progress >= 99f) {
+                        lastProgressEmit = now
+                        val pct = if (progress >= 0f) progress.toInt().coerceIn(0, 99) else -1
+                        val stage = when {
+                            line.contains("[Merger]", true) -> "Merging HD Video + Audio (FFmpeg)..."
+                            line.contains("[Fixup", true) -> "Finalizing movie container..."
+                            line.contains("[ExtractAudio]", true) -> "Converting to ${fallbackExt.uppercase()} (FFmpeg)..."
+                            etaInSeconds > 0L -> "$stagePrefix downloading (ETA ${etaInSeconds}s)..."
+                            else -> "$stagePrefix downloading..."
+                        }
+                        emitProgress(stage, pct, 0L, 0L)
+                    }
+                }
+            } catch (e: Exception) {
+                lastErr = e.message?.take(140) ?: "Stream error in $stagePrefix"
+            } finally {
+                if (activeYtDlpProcessId == processId) activeYtDlpProcessId = null
+            }
+
+            if (cancelFlag.get()) {
+                tempDir.listFiles()?.filter { it.name.startsWith(outPrefix) }?.forEach { try { it.delete() } catch (_: Exception) {} }
+                return SaverDownloadResult(false, errorMessage = "Download cancelled.")
+            }
+
+            val produced = tempDir.listFiles()
+                ?.filter {
+                    it.isFile &&
+                        it.name.startsWith(outPrefix) &&
+                        !it.name.endsWith(".part") &&
+                        !it.name.endsWith(".ytdl") &&
+                        !it.name.endsWith(".aria2") &&
+                        !it.name.endsWith(".temp") &&
+                        it.length() > 512L
+                }
+                ?.maxByOrNull { it.length() }
+
+            if (produced != null) {
+                val ext = produced.extension.lowercase().ifBlank { fallbackExt }
+                val finalFileName = "${safeName}_${stamp % 10000}.$ext"
+                val finalMime = mimeForExt(ext, isAudioTarget, fallbackMime)
+                val producedLen = produced.length()
+                emitProgress("Saving to Downloads/TurboSaver/...", 98, producedLen, producedLen)
+                val saved = saveFileToDownloads(context, produced, finalFileName, finalMime)
+                tempDir.listFiles()?.filter { it.name.startsWith(outPrefix) }?.forEach { try { it.delete() } catch (_: Exception) {} }
+                return if (saved == null) {
+                    SaverDownloadResult(false, errorMessage = "File downloaded (${approxSizeLabel(producedLen).removePrefix(" · ")}) but device storage is full or blocked.")
+                } else {
+                    SaverDownloadResult(true, saved.first, saved.second, producedLen)
+                }
+            }
+        }
+
+        tempDir.listFiles()?.filter { it.name.startsWith(outPrefix) }?.forEach { try { it.delete() } catch (_: Exception) {} }
+        return SaverDownloadResult(
+            false,
+            errorMessage = "Download failed after 3 automatic retries ($lastErr). Tap 'Update Engine' or check free storage."
+        )
+    }
+
+    /**
+     * Real in-app downloader built for HUGE movies & videos with ZERO errors:
+     * - Partial WakeLock so screen-off never kills long downloads.
+     * - External app files staging dir so cache quota never wipes 1–4 GB movies.
+     * - aria2c 16-connection + yt-dlp infinite retry + FFmpeg auto-fallback on EVERY option!
+     * - Resumable 4 MB chunked HTTP downloads with per-chunk retry.
+     * - Saves directly to Downloads/TurboSaver/ with 256 KB buffer & safe MediaStore cleanup.
      */
     fun downloadOptionInApp(
         context: Context,
@@ -1660,10 +1982,13 @@ object TurboSaverEngine {
         option: SaverMediaOption,
         cancelFlag: AtomicBoolean,
         onProgress: (SaverDownloadProgress) -> Unit,
-        onComplete: (SaverDownloadResult) -> Unit
+        onComplete: (SaverDownloadResult) -> Unit,
+        fallbackSourceUrl: String = ""
     ) {
         executor.execute {
-            val tempDir = File(context.cacheDir, "turborun").apply { mkdirs() }
+            val appCtx = context.applicationContext
+            val wakeLock = acquireDownloadWakeLock(appCtx)
+            val tempDir = getStagingTempDir(appCtx)
             val stamp = System.currentTimeMillis()
             val safeName = title
                 .replace(Regex("[^A-Za-z0-9._ -]"), "")
@@ -1681,140 +2006,66 @@ object TurboSaverEngine {
                 mainHandler.post { onProgress(SaverDownloadProgress(title, stage, pct.coerceIn(-1, 100), dl, tot)) }
             }
 
+            fun autoFallbackToYtDlp(reason: String, modeOverride: String? = null): SaverDownloadResult? {
+                if (cancelFlag.get()) return SaverDownloadResult(false, errorMessage = "Download cancelled.")
+                if (option.isThumbnail) return null
+                val recoveryUrl = fallbackSourceUrl.ifBlank { option.url }
+                if (!recoveryUrl.startsWith("http", true)) return null
+                emitProgress("Switching to Turbo 16x recovery...", 4, 0L, 0L)
+                val recoveryMode = modeOverride ?: when {
+                    option.isAudio && option.extension == "mp3" -> "audio_mp3"
+                    option.isAudio -> "audio_m4a"
+                    option.label.contains("720p", true) -> "video_720"
+                    else -> "video_best"
+                }
+                return executeYtDlpDownload(
+                    context = appCtx,
+                    targetUrl = recoveryUrl,
+                    title = title,
+                    safeName = safeName,
+                    stamp = stamp,
+                    tempDir = tempDir,
+                    mode = recoveryMode,
+                    fallbackExt = option.extension,
+                    fallbackMime = option.mimeType,
+                    isAudioTarget = option.isAudio,
+                    cancelFlag = cancelFlag,
+                    emitProgress = ::emitProgress
+                )
+            }
+
             try {
+                // Disk space guard before huge downloads (require expectedBytes * 1.15 + 32 MB buffer)
+                val freeBytes = availableBytesAt(tempDir)
+                val neededBytes = if (option.expectedBytes > 0L) ((option.expectedBytes * 115L) / 100L) + (32L * 1024L * 1024L) else (50L * 1024L * 1024L)
+                if (freeBytes < neededBytes) {
+                    mainHandler.post {
+                        onComplete(
+                            SaverDownloadResult(
+                                false,
+                                errorMessage = "Not enough free storage (${freeBytes / (1024 * 1024)} MB free). Please free up space and retry."
+                            )
+                        )
+                    }
+                    return@execute
+                }
+
                 if (option.useYtDlp) {
-                    val ready = ensureYtDlpReady(context.applicationContext)
-                    if (!ready) {
-                        mainHandler.post {
-                            onComplete(
-                                SaverDownloadResult(
-                                    false,
-                                    errorMessage = "Universal yt-dlp engine could not initialize on this device. Try a fast direct option above."
-                                )
-                            )
-                        }
-                        return@execute
-                    }
-                    if (cancelFlag.get()) {
-                        mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = "Download cancelled.")) }
-                        return@execute
-                    }
-
-                    val processId = "turbo_dl_$stamp"
-                    activeYtDlpProcessId = processId
-                    val outPrefix = "ytdlp_${stamp}_"
-                    val isAudioTarget = option.ytDlpMode == "audio_mp3" || option.ytDlpMode == "audio_m4a"
-                    emitProgress(
-                        if (isAudioTarget) "Extracting music via yt-dlp..." else "Fetching HD video via yt-dlp...",
-                        2,
-                        0L,
-                        0L
+                    val res = executeYtDlpDownload(
+                        context = appCtx,
+                        targetUrl = option.url,
+                        title = title,
+                        safeName = safeName,
+                        stamp = stamp,
+                        tempDir = tempDir,
+                        mode = option.ytDlpMode,
+                        fallbackExt = option.extension,
+                        fallbackMime = option.mimeType,
+                        isAudioTarget = option.isAudio,
+                        cancelFlag = cancelFlag,
+                        emitProgress = ::emitProgress
                     )
-
-                    val request = YoutubeDLRequest(option.url).apply {
-                        addOption("--no-playlist")
-                        addOption("--no-mtime")
-                        addOption("--restrict-filenames")
-                        addOption("--no-check-certificates")
-                        addOption("--concurrent-fragments", "4")
-                        addOption("-o", File(tempDir, "${outPrefix}%(title).45s.%(ext)s").absolutePath)
-                        when (option.ytDlpMode) {
-                            "video_720" -> {
-                                addOption("-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b")
-                                addOption("--merge-output-format", "mp4")
-                            }
-                            "audio_mp3" -> {
-                                addOption("-x")
-                                addOption("--audio-format", "mp3")
-                                addOption("--audio-quality", "0")
-                            }
-                            "audio_m4a" -> {
-                                addOption("-x")
-                                addOption("--audio-format", "m4a")
-                                addOption("--audio-quality", "0")
-                            }
-                            else -> {
-                                addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b")
-                                addOption("--merge-output-format", "mp4")
-                            }
-                        }
-                    }
-
-                    var lastProgressEmit = 0L
-                    try {
-                        YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
-                            if (cancelFlag.get()) return@execute
-                            val now = System.currentTimeMillis()
-                            if (now - lastProgressEmit >= 180L || progress >= 99f) {
-                                lastProgressEmit = now
-                                val pct = if (progress >= 0f) progress.toInt().coerceIn(0, 99) else -1
-                                val stage = when {
-                                    line.contains("[Merger]", true) -> "Merging HD Video + Audio (FFmpeg)..."
-                                    line.contains("[ExtractAudio]", true) -> "Converting to ${option.extension.uppercase()} (FFmpeg)..."
-                                    etaInSeconds > 0L -> "Downloading via yt-dlp (ETA ${etaInSeconds}s)..."
-                                    else -> "Downloading via yt-dlp..."
-                                }
-                                emitProgress(stage, pct, 0L, 0L)
-                            }
-                        }
-                    } finally {
-                        if (activeYtDlpProcessId == processId) activeYtDlpProcessId = null
-                    }
-
-                    if (cancelFlag.get()) {
-                        tempDir.listFiles()?.filter { it.name.startsWith(outPrefix) }?.forEach { try { it.delete() } catch (_: Exception) {} }
-                        mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = "Download cancelled.")) }
-                        return@execute
-                    }
-
-                    val produced = tempDir.listFiles()
-                        ?.filter {
-                            it.isFile &&
-                                it.name.startsWith(outPrefix) &&
-                                !it.name.endsWith(".part") &&
-                                !it.name.endsWith(".ytdl") &&
-                                !it.name.endsWith(".temp") &&
-                                it.length() > 512L
-                        }
-                        ?.maxByOrNull { it.length() }
-
-                    if (produced == null) {
-                        mainHandler.post {
-                            onComplete(
-                                SaverDownloadResult(
-                                    false,
-                                    errorMessage = "yt-dlp could not find a playable stream. Try tapping 'Update Engine' or check if link is private."
-                                )
-                            )
-                        }
-                        return@execute
-                    }
-
-                    val ext = produced.extension.lowercase().ifBlank { option.extension }
-                    val finalYtFileName = "${safeName}_${stamp % 10000}.$ext"
-                    val finalMime = when (ext) {
-                        "mp4" -> "video/mp4"
-                        "webm" -> if (option.isAudio) "audio/webm" else "video/webm"
-                        "mkv" -> "video/x-matroska"
-                        "mp3" -> "audio/mpeg"
-                        "m4a" -> "audio/mp4"
-                        "opus", "ogg" -> "audio/ogg"
-                        "wav" -> "audio/wav"
-                        "jpg", "jpeg" -> "image/jpeg"
-                        "png" -> "image/png"
-                        else -> option.mimeType
-                    }
-
-                    emitProgress("Saving to Downloads/TurboSaver/...", 98, produced.length(), produced.length())
-                    val saved = saveFileToDownloads(context, produced, finalYtFileName, finalMime)
-                    val producedLen = produced.length()
-                    tempDir.listFiles()?.filter { it.name.startsWith(outPrefix) }?.forEach { try { it.delete() } catch (_: Exception) {} }
-
-                    if (saved == null) {
-                        mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = "Could not save file to Downloads folder.")) }
-                    } else {
-                        mainHandler.post { onComplete(SaverDownloadResult(true, saved.first, saved.second, producedLen)) }
-                    }
+                    mainHandler.post { onComplete(res) }
                     return@execute
                 }
 
@@ -1832,17 +2083,19 @@ object TurboSaverEngine {
                         emitProgress("Downloading audio source...", pct, dl, tot)
                     }
                     if (err != null) {
-                        mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = err)) }
+                        val recovered = autoFallbackToYtDlp(err, "audio_m4a")
+                        mainHandler.post { onComplete(recovered ?: SaverDownloadResult(false, errorMessage = err)) }
                         return@execute
                     }
                     emitProgress("Extracting clean M4A music track...", 88, tempVideo.length(), tempVideo.length())
                     val ok = extractAudioFromMp4(tempVideo, tempAudio)
                     if (!ok || !tempAudio.exists() || tempAudio.length() < 512L) {
-                        mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = "No audio track found in video. Try 'Music / Audio MP3 (FFmpeg)' below.")) }
+                        val recovered = autoFallbackToYtDlp("Audio track extract failed", "audio_mp3")
+                        mainHandler.post { onComplete(recovered ?: SaverDownloadResult(false, errorMessage = "No audio track found in video.")) }
                         return@execute
                     }
                     emitProgress("Saving to Downloads/TurboSaver/...", 97, tempAudio.length(), tempAudio.length())
-                    val saved = saveFileToDownloads(context, tempAudio, finalFileName, "audio/mp4")
+                    val saved = saveFileToDownloads(appCtx, tempAudio, finalFileName, "audio/mp4")
                     if (saved == null) {
                         mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = "Could not save audio to Downloads folder.")) }
                     } else {
@@ -1867,7 +2120,8 @@ object TurboSaverEngine {
                         emitProgress("Downloading HD video...", pct, dl, tot)
                     }
                     if (vErr != null) {
-                        mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = vErr)) }
+                        val recovered = autoFallbackToYtDlp(vErr)
+                        mainHandler.post { onComplete(recovered ?: SaverDownloadResult(false, errorMessage = vErr)) }
                         return@execute
                     }
 
@@ -1884,20 +2138,24 @@ object TurboSaverEngine {
                         emitProgress("Downloading audio track...", pct, dl, tot)
                     }
                     if (aErr != null) {
-                        mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = "Audio track failed ($aErr). Try Universal HD Video (yt-dlp) or Audio Only.")) }
+                        val recovered = autoFallbackToYtDlp(aErr)
+                        mainHandler.post { onComplete(recovered ?: SaverDownloadResult(false, errorMessage = "Audio track failed ($aErr).")) }
                         return@execute
                     }
 
                     emitProgress("Merging HD Video + Audio...", 94, tempVideo.length() + tempAudio.length(), tempVideo.length() + tempAudio.length())
                     val muxOk = muxMp4VideoAndAudio(tempVideo, tempAudio, tempMerged)
-                    val fileToSave = if (muxOk && tempMerged.exists() && tempMerged.length() > 1024L) tempMerged else tempVideo
-                    if (!muxOk) {
-                        emitProgress("Saving video file...", 97, fileToSave.length(), fileToSave.length())
-                    } else {
-                        emitProgress("Saving to Downloads/TurboSaver/...", 97, fileToSave.length(), fileToSave.length())
+                    if (!muxOk || !tempMerged.exists() || tempMerged.length() <= 1024L) {
+                        // Retry cleanly through yt-dlp + FFmpeg so the user STILL gets Video+Audio merged!
+                        val recovered = autoFallbackToYtDlp("Muxer failed")
+                        if (recovered != null && recovered.success) {
+                            mainHandler.post { onComplete(recovered) }
+                            return@execute
+                        }
                     }
-
-                    val saved = saveFileToDownloads(context, fileToSave, finalFileName, option.mimeType)
+                    val fileToSave = if (muxOk && tempMerged.exists() && tempMerged.length() > 1024L) tempMerged else tempVideo
+                    emitProgress("Saving to Downloads/TurboSaver/...", 97, fileToSave.length(), fileToSave.length())
+                    val saved = saveFileToDownloads(appCtx, fileToSave, finalFileName, option.mimeType)
                     if (saved == null) {
                         mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = "Could not save file to Downloads folder.")) }
                     } else {
@@ -1918,12 +2176,13 @@ object TurboSaverEngine {
                         emitProgress(if (option.isAudio) "Downloading full audio..." else "Downloading full file...", pct, dl, tot)
                     }
                     if (err != null) {
-                        mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = err)) }
+                        val recovered = autoFallbackToYtDlp(err, if (platform == "Direct Media") "direct_aria2" else null)
+                        mainHandler.post { onComplete(recovered ?: SaverDownloadResult(false, errorMessage = err)) }
                         return@execute
                     }
 
                     emitProgress("Saving to Downloads/TurboSaver/...", 98, tempVideo.length(), tempVideo.length())
-                    val saved = saveFileToDownloads(context, tempVideo, finalFileName, option.mimeType)
+                    val saved = saveFileToDownloads(appCtx, tempVideo, finalFileName, option.mimeType)
                     if (saved == null) {
                         mainHandler.post { onComplete(SaverDownloadResult(false, errorMessage = "Could not save file to Downloads folder.")) }
                     } else {
@@ -1932,6 +2191,13 @@ object TurboSaverEngine {
                     }
                 }
             } catch (e: Exception) {
+                if (!cancelFlag.get() && !option.isThumbnail) {
+                    val recovered = autoFallbackToYtDlp(e.message ?: "Unexpected error")
+                    if (recovered != null) {
+                        mainHandler.post { onComplete(recovered) }
+                        return@execute
+                    }
+                }
                 mainHandler.post {
                     onComplete(
                         SaverDownloadResult(
@@ -1944,15 +2210,16 @@ object TurboSaverEngine {
                 try { tempVideo.delete() } catch (_: Exception) {}
                 try { tempAudio.delete() } catch (_: Exception) {}
                 try { tempMerged.delete() } catch (_: Exception) {}
+                try { if (wakeLock?.isHeld == true) wakeLock.release() } catch (_: Exception) {}
             }
         }
     }
 
     /**
      * Downloads a URL cleanly using HttpURLConnection with:
-     * 1) Direct GET with exact headers
-     * 2) Automatic retry with 2 MB HTTP Range chunks (fixes YouTube googlevideo 403/EOF!)
-     * Returns null on success, or a human-readable error string on failure.
+     * 1) Resumable GET (auto-resumes with Range: bytes=X- up to 6 times on drops!)
+     * 2) Automatic retry with 4 MB HTTP Range chunks + per-chunk retry (up to 8 retries per chunk!)
+     * 3) Clean Desktop UA retry
      */
     private fun downloadUrlToFile(
         rawUrl: String,
@@ -1994,11 +2261,11 @@ object TurboSaverEngine {
     ): HttpURLConnection {
         var currentUrl = urlStr
         var redirects = 0
-        while (redirects < 6) {
+        while (redirects < 10) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 14000
-                readTimeout = 25000
+                connectTimeout = 25000
+                readTimeout = 60000
                 requestMethod = "GET"
                 var hasUa = false
                 var hasEnc = false
@@ -2044,48 +2311,86 @@ object TurboSaverEngine {
         cancelFlag: AtomicBoolean,
         onBytes: (Long, Long) -> Unit
     ): String? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = openConfiguredConnection(url, headers, allowCookie, rangeHeader = null)
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                return "Server rejected download (HTTP $code)"
-            }
-            val total = conn.contentLengthLong.let { if (it > 0) it else expectedBytes }
-            if (destFile.exists()) destFile.delete()
-            var downloaded = 0L
-            var lastUi = 0L
-            val buf = ByteArray(64 * 1024)
-            conn.inputStream.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    while (true) {
-                        if (cancelFlag.get()) return "Download cancelled."
-                        val n = input.read(buf)
-                        if (n == -1) break
-                        output.write(buf, 0, n)
-                        downloaded += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastUi >= 160L) {
-                            lastUi = now
-                            onBytes(downloaded, total)
-                        }
-                    }
-                    output.flush()
+        if (destFile.exists()) destFile.delete()
+        var downloaded = 0L
+        var total = expectedBytes
+        var resumeAttempts = 0
+        val maxResumes = 6
+        var lastUi = 0L
+        val buf = ByteArray(128 * 1024)
+
+        while (resumeAttempts <= maxResumes) {
+            if (cancelFlag.get()) return "Download cancelled."
+            var conn: HttpURLConnection? = null
+            try {
+                val range = if (downloaded > 0L) "bytes=$downloaded-" else null
+                conn = openConfiguredConnection(url, headers, allowCookie, rangeHeader = range)
+                val code = conn.responseCode
+                if (code == 416 && downloaded > 512L) {
+                    onBytes(downloaded, maxOf(total, downloaded))
+                    return null
                 }
+                if (code in listOf(429, 500, 502, 503, 504) && resumeAttempts < maxResumes) {
+                    resumeAttempts++
+                    Thread.sleep(minOf(4000L, 600L * resumeAttempts))
+                    continue
+                }
+                if (code !in 200..299) {
+                    return "Server rejected download (HTTP $code)"
+                }
+                val appendMode = (code == 206 && downloaded > 0L)
+                if (!appendMode) {
+                    downloaded = 0L
+                    total = conn.contentLengthLong.let { if (it > 0) it else expectedBytes }
+                } else if (total <= 0L) {
+                    val cr = conn.getHeaderField("Content-Range").orEmpty()
+                    val parsedTotal = cr.substringAfter("/", "").trim().toLongOrNull()
+                    if (parsedTotal != null && parsedTotal > 0L) total = parsedTotal
+                }
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(destFile, appendMode).use { output ->
+                        while (true) {
+                            if (cancelFlag.get()) return "Download cancelled."
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastUi >= 160L) {
+                                lastUi = now
+                                onBytes(downloaded, total)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onBytes(downloaded, maxOf(total, downloaded))
+                if (downloaded < 512L) {
+                    return "Empty response from server (0 KB)"
+                }
+                if (total > 0L && downloaded < (total * 99L) / 100L) {
+                    if (resumeAttempts < maxResumes) {
+                        resumeAttempts++
+                        Thread.sleep(minOf(4000L, 600L * resumeAttempts))
+                        continue
+                    }
+                    return "Incomplete download (${downloaded / 1024} / ${total / 1024} KB)"
+                }
+                return null
+            } catch (e: Exception) {
+                if (cancelFlag.get()) return "Download cancelled."
+                if (resumeAttempts < maxResumes && downloaded > 0L) {
+                    resumeAttempts++
+                    try { Thread.sleep(minOf(4000L, 600L * resumeAttempts)) } catch (_: Exception) {}
+                    continue
+                }
+                return e.message ?: "Network error during download"
+            } finally {
+                conn?.disconnect()
             }
-            onBytes(downloaded, maxOf(total, downloaded))
-            if (downloaded < 512L) {
-                return "Empty response from server (0 KB)"
-            }
-            if (total > 0L && downloaded < (total * 95L) / 100L) {
-                return "Incomplete download (${downloaded / 1024} / ${total / 1024} KB)"
-            }
-            null
-        } catch (e: Exception) {
-            e.message ?: "Network error during download"
-        } finally {
-            conn?.disconnect()
         }
+        return "Incomplete download after multiple auto-resumes"
     }
 
     private fun tryChunkedRangeDownload(
@@ -2097,11 +2402,11 @@ object TurboSaverEngine {
         cancelFlag: AtomicBoolean,
         onBytes: (Long, Long) -> Unit
     ): String? {
-        val chunkSize = 2L * 1024L * 1024L // 2 MB chunks
+        val chunkSize = 4L * 1024L * 1024L // 4 MB chunks for fast large-movie downloads
         var start = 0L
         var totalSize = expectedBytes
         var lastUi = 0L
-        val buf = ByteArray(64 * 1024)
+        val buf = ByteArray(128 * 1024)
         if (destFile.exists()) destFile.delete()
 
         return try {
@@ -2109,45 +2414,78 @@ object TurboSaverEngine {
                 while (true) {
                     if (cancelFlag.get()) return "Download cancelled."
                     val end = start + chunkSize - 1L
-                    var conn: HttpURLConnection? = null
-                    try {
-                        // Use HTTP Range header first (works cleanly with signed googlevideo URLs!)
-                        conn = openConfiguredConnection(url, headers, allowCookie, rangeHeader = "bytes=$start-$end")
-                        val code = conn.responseCode
-                        if (code == 416) break // Reached EOF
-                        if (code !in 200..299) {
-                            return "Server rejected chunk (HTTP $code)"
-                        }
-                        if (totalSize <= 0L) {
-                            val cr = conn.getHeaderField("Content-Range").orEmpty() // bytes 0-2097151/12345678
-                            val parsedTotal = cr.substringAfter("/", "").trim().toLongOrNull()
-                            if (parsedTotal != null && parsedTotal > 0L) {
-                                totalSize = parsedTotal
-                            } else if (conn.contentLengthLong > 0L && code == 200) {
-                                totalSize = conn.contentLengthLong
+                    var chunkDone = false
+                    var lastChunkErr = "Chunk download failed"
+
+                    for (attempt in 1..8) {
+                        if (cancelFlag.get()) return "Download cancelled."
+                        var conn: HttpURLConnection? = null
+                        try {
+                            val reqStart = start
+                            conn = openConfiguredConnection(url, headers, allowCookie, rangeHeader = "bytes=$reqStart-$end")
+                            val code = conn.responseCode
+                            if (code == 416) {
+                                output.flush()
+                                onBytes(start, maxOf(totalSize, start))
+                                return if (start < 512L) "Empty chunked download" else null
                             }
-                        }
-                        var chunkGot = 0L
-                        conn.inputStream.use { input ->
-                            while (true) {
-                                if (cancelFlag.get()) return "Download cancelled."
-                                val n = input.read(buf)
-                                if (n == -1) break
-                                output.write(buf, 0, n)
-                                chunkGot += n
-                                val now = System.currentTimeMillis()
-                                if (now - lastUi >= 160L) {
-                                    lastUi = now
-                                    onBytes(start + chunkGot, totalSize)
+                            if (code in listOf(429, 500, 502, 503, 504)) {
+                                lastChunkErr = "Server busy (HTTP $code)"
+                                Thread.sleep(minOf(5000L, 600L * attempt))
+                                continue
+                            }
+                            if (code !in 200..299) {
+                                lastChunkErr = "Server rejected chunk (HTTP $code)"
+                                if (code == 403 && attempt < 3) {
+                                    Thread.sleep(700L * attempt)
+                                    continue
+                                }
+                                return lastChunkErr
+                            }
+                            if (totalSize <= 0L) {
+                                val cr = conn.getHeaderField("Content-Range").orEmpty()
+                                val parsedTotal = cr.substringAfter("/", "").trim().toLongOrNull()
+                                if (parsedTotal != null && parsedTotal > 0L) {
+                                    totalSize = parsedTotal
+                                } else if (conn.contentLengthLong > 0L && code == 200) {
+                                    totalSize = conn.contentLengthLong
                                 }
                             }
+                            val chunkBytes = ArrayList<ByteArray>()
+                            var chunkGot = 0L
+                            conn.inputStream.use { input ->
+                                while (true) {
+                                    if (cancelFlag.get()) return "Download cancelled."
+                                    val n = input.read(buf)
+                                    if (n == -1) break
+                                    chunkBytes.add(buf.copyOf(n))
+                                    chunkGot += n
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastUi >= 160L) {
+                                        lastUi = now
+                                        onBytes(start + chunkGot, totalSize)
+                                    }
+                                }
+                            }
+                            chunkBytes.forEach { output.write(it) }
+                            start += chunkGot
+                            chunkDone = true
+                            if (code == 200 || chunkGot == 0L) {
+                                output.flush()
+                                onBytes(start, maxOf(totalSize, start))
+                                return if (start < 512L) "Empty chunked download" else null
+                            }
+                            break
+                        } catch (e: Exception) {
+                            lastChunkErr = e.message ?: "Socket reset during chunk"
+                            try { Thread.sleep(minOf(5000L, 600L * attempt)) } catch (_: Exception) {}
+                        } finally {
+                            conn?.disconnect()
                         }
-                        start += chunkGot
-                        if (code == 200 || chunkGot == 0L) break // Server sent whole file or EOF
-                        if (totalSize > 0L && start >= totalSize) break
-                    } finally {
-                        conn?.disconnect()
                     }
+
+                    if (!chunkDone) return lastChunkErr
+                    if (totalSize > 0L && start >= totalSize) break
                 }
                 output.flush()
             }
@@ -2210,25 +2548,33 @@ object TurboSaverEngine {
             val buf = ByteBuffer.allocate(1024 * 1024)
             val info = MediaCodec.BufferInfo()
 
-            // Copy all video samples
+            // Copy all video samples with monotonic PTS clamp for large movies
+            var lastVideoPts = -1L
             while (true) {
                 val sampleSize = videoExtractor.readSampleData(buf, 0)
                 if (sampleSize < 0) break
+                val rawPts = videoExtractor.sampleTime
+                val safePts = if (rawPts <= lastVideoPts) lastVideoPts + 1L else rawPts
+                lastVideoPts = safePts
                 info.offset = 0
                 info.size = sampleSize
-                info.presentationTimeUs = videoExtractor.sampleTime
+                info.presentationTimeUs = safePts
                 info.flags = videoExtractor.sampleFlags
                 muxer.writeSampleData(outVideoTrack, buf, info)
                 videoExtractor.advance()
             }
 
-            // Copy all audio samples
+            // Copy all audio samples with monotonic PTS clamp
+            var lastAudioPts = -1L
             while (true) {
                 val sampleSize = audioExtractor.readSampleData(buf, 0)
                 if (sampleSize < 0) break
+                val rawPts = audioExtractor.sampleTime
+                val safePts = if (rawPts <= lastAudioPts) lastAudioPts + 1L else rawPts
+                lastAudioPts = safePts
                 info.offset = 0
                 info.size = sampleSize
-                info.presentationTimeUs = audioExtractor.sampleTime
+                info.presentationTimeUs = safePts
                 info.flags = audioExtractor.sampleFlags
                 muxer.writeSampleData(outAudioTrack, buf, info)
                 audioExtractor.advance()
@@ -2313,6 +2659,7 @@ object TurboSaverEngine {
                     Environment.DIRECTORY_DOWNLOADS
                 )
                 for (relPath in attempts) {
+                    var insertedUri: Uri? = null
                     try {
                         val values = ContentValues().apply {
                             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -2321,16 +2668,23 @@ object TurboSaverEngine {
                             put(MediaStore.Downloads.IS_PENDING, 1)
                         }
                         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: continue
+                        insertedUri = uri
                         resolver.openOutputStream(uri)?.use { out ->
                             FileInputStream(srcFile).use { input ->
-                                input.copyTo(out, bufferSize = 64 * 1024)
+                                input.copyTo(out, bufferSize = 256 * 1024)
                             }
-                        } ?: continue
+                        } ?: run {
+                            try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                            continue
+                        }
                         values.clear()
                         values.put(MediaStore.Downloads.IS_PENDING, 0)
                         resolver.update(uri, values, null, null)
                         return fileName to uri.toString()
                     } catch (_: Exception) {
+                        if (insertedUri != null) {
+                            try { resolver.delete(insertedUri, null, null) } catch (_: Exception) {}
+                        }
                         continue
                     }
                 }
@@ -2342,7 +2696,7 @@ object TurboSaverEngine {
                 val dest = File(dir, fileName)
                 FileInputStream(srcFile).use { input ->
                     FileOutputStream(dest).use { output ->
-                        input.copyTo(output, bufferSize = 64 * 1024)
+                        input.copyTo(output, bufferSize = 256 * 1024)
                     }
                 }
                 MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mimeType), null)

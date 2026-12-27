@@ -209,7 +209,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="v3.0 · Fast · Private · Ad-Free"
+                                android:text="v3.1 · Fast · Private · Ad-Free"
                                 android:textColor="@color/tb_text_secondary"
                                 android:textSize="11.5sp" />
                         </LinearLayout>
@@ -551,7 +551,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Settings · v3.0"
+                    android:text="Settings · v3.1"
                     android:textColor="#FFFFFF"
                     android:textSize="22sp"
                     android:textStyle="bold" />

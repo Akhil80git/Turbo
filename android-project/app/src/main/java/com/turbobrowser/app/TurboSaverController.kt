@@ -975,6 +975,7 @@ class TurboSaverController(
             title = title,
             platform = platform,
             option = opt,
+            fallbackSourceUrl = currentResult?.sourceUrl.orEmpty().ifBlank { opt.url },
             cancelFlag = cancelFlag,
             onProgress = { prog ->
                 activeDownloadProgress = prog
