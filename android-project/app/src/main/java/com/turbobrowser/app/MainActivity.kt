@@ -3,6 +3,7 @@ package com.turbobrowser.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -55,6 +56,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.LinearSnapHelper
@@ -142,6 +144,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settingsItemsContainer: LinearLayout
     private lateinit var btnSettingsClose: ImageButton
     private var isSettingsOpen = false
+    private var customFullscreenView: View? = null
+    private var customFullscreenContainer: FrameLayout? = null
+    private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
+    private var prevRequestedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private lateinit var appsHubOverlay: FrameLayout
     private lateinit var appsHubTitle: TextView
     private lateinit var appsHubSubtitle: TextView
@@ -452,6 +458,8 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         hideLockOverlay()
                     }
+                } else if (exitVideoFullscreen()) {
+                    // Exited HTML5 video fullscreen cleanly
                 } else if (::ytMusicController.isInitialized && ytMusicController.handleBack()) {
                     // Handled cleanly inside YouTube Music overlay (minimizes while audio keeps playing)
                 } else if (::turboSaverController.isInitialized && turboSaverController.handleBack()) {
@@ -1431,6 +1439,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        exitVideoFullscreen()
         persistOpenTabs(flush = true)
         uiHandler.removeCallbacksAndMessages(null)
         BackgroundPlayService.mediaCommandListener = null
@@ -1439,6 +1448,76 @@ class MainActivity : AppCompatActivity() {
         }
         stopBackgroundService()
         super.onDestroy()
+    }
+
+    private fun enterVideoFullscreen(view: View, callback: WebChromeClient.CustomViewCallback?) {
+        if (customFullscreenView != null) {
+            try { callback?.onCustomViewHidden() } catch (_: Exception) {}
+            return
+        }
+        prevRequestedOrientation = requestedOrientation
+        customFullscreenView = view
+        customFullscreenCallback = callback
+        val decor = window.decorView as? FrameLayout ?: return
+        val container = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            keepScreenOn = true
+            isClickable = true
+            isFocusable = true
+            addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        customFullscreenContainer = container
+        decor.addView(
+            container,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        try {
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun exitVideoFullscreen(): Boolean {
+        val view = customFullscreenView ?: return false
+        val container = customFullscreenContainer
+        val callback = customFullscreenCallback
+        customFullscreenView = null
+        customFullscreenContainer = null
+        customFullscreenCallback = null
+        try {
+            container?.removeView(view)
+            (window.decorView as? FrameLayout)?.removeView(container)
+        } catch (_: Exception) {
+        }
+        try {
+            WindowInsetsControllerCompat(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+        } catch (_: Exception) {
+        }
+        try {
+            requestedOrientation = prevRequestedOrientation
+        } catch (_: Exception) {
+        }
+        try {
+            callback?.onCustomViewHidden()
+        } catch (_: Exception) {
+        }
+        return true
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1742,6 +1821,20 @@ class MainActivity : AppCompatActivity() {
                 if (!newTab.isIncognito) persistOpenTabs()
                 syncUi()
                 return true
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) {
+                    super.onShowCustomView(view, callback)
+                    return
+                }
+                enterVideoFullscreen(view, callback)
+            }
+
+            override fun onHideCustomView() {
+                if (!exitVideoFullscreen()) {
+                    super.onHideCustomView()
+                }
             }
         }
 

@@ -448,7 +448,7 @@ class TurboSaverController(
             setTypeface(typeface, Typeface.BOLD)
         })
         heroCol.addView(TextView(activity).apply {
-            text = "v3.3 Turbo · yt-dlp + aria2c + FFmpeg built-in"
+            text = "v3.4 Turbo · yt-dlp + aria2c + FFmpeg built-in"
             textSize = 11f
             setTextColor(Color.parseColor("#CBD5E1"))
         })

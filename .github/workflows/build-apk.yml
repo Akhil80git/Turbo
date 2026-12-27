@@ -24,7 +24,7 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Verify v3.3 Source
+      - name: Verify v3.4 Source
         run: |
           grep -E "applicationId|versionCode|versionName|aria2c" android-project/app/build.gradle.kts
           cat android-project/app/src/main/res/values/strings.xml
@@ -46,14 +46,14 @@ jobs:
             exit 1
           fi
 
-      - name: Rename APK to TurboBrowser-v3.3-NEW.apk
+      - name: Rename APK to TurboBrowser-v3.4-NEW.apk
         run: |
-          cp android-project/app/build/outputs/apk/debug/app-debug.apk android-project/app/build/outputs/apk/debug/TurboBrowser-v3.3-NEW.apk
-          ls -lh android-project/app/build/outputs/apk/debug/TurboBrowser-v3.3-NEW.apk
+          cp android-project/app/build/outputs/apk/debug/app-debug.apk android-project/app/build/outputs/apk/debug/TurboBrowser-v3.4-NEW.apk
+          ls -lh android-project/app/build/outputs/apk/debug/TurboBrowser-v3.4-NEW.apk
 
-      - name: Upload TurboBrowser v3.3 APK
+      - name: Upload TurboBrowser v3.4 APK
         uses: actions/upload-artifact@v4
         with:
-          name: TurboBrowser-v3.3-apk
-          path: android-project/app/build/outputs/apk/debug/TurboBrowser-v3.3-NEW.apk
+          name: TurboBrowser-v3.4-apk
+          path: android-project/app/build/outputs/apk/debug/TurboBrowser-v3.4-NEW.apk
           retention-days: 30
