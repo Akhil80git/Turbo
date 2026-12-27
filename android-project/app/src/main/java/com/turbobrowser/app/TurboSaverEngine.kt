@@ -2030,7 +2030,7 @@ object TurboSaverEngine {
                     fallbackMime = option.mimeType,
                     isAudioTarget = option.isAudio,
                     cancelFlag = cancelFlag,
-                    emitProgress = ::emitProgress
+                    emitProgress = { stage, pct, dl, tot -> emitProgress(stage, pct, dl, tot) }
                 )
             }
 
@@ -2063,7 +2063,7 @@ object TurboSaverEngine {
                         fallbackMime = option.mimeType,
                         isAudioTarget = option.isAudio,
                         cancelFlag = cancelFlag,
-                        emitProgress = ::emitProgress
+                        emitProgress = { stage, pct, dl, tot -> emitProgress(stage, pct, dl, tot) }
                     )
                     mainHandler.post { onComplete(res) }
                     return@execute
