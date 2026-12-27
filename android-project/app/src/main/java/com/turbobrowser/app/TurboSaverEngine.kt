@@ -16,7 +16,6 @@ import android.os.PowerManager
 import android.os.StatFs
 import android.provider.MediaStore
 import android.webkit.CookieManager
-import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -104,6 +103,20 @@ object TurboSaverEngine {
     @Volatile private var ytDlpInitializing = false
     @Volatile private var activeYtDlpProcessId: String? = null
 
+    private data class AdaptVideo(
+        val height: Int,
+        val isAvc: Boolean,
+        val url: String,
+        val bytes: Long
+    )
+
+    private data class DlTier(
+        val name: String,
+        val useAria2: Boolean,
+        val safeSingleStream: Boolean,
+        val withCookie: Boolean
+    )
+
     fun isYtDlpReady(): Boolean = ytDlpInitialized
     fun isAria2cReady(): Boolean = aria2cInitialized
 
@@ -128,9 +141,8 @@ object TurboSaverEngine {
                 } catch (_: Exception) {
                 }
                 try {
-                    Aria2c.getInstance().init(appCtx)
-                    aria2cInitialized = true
-                } catch (_: Exception) {
+                    aria2cInitialized = initAria2cIfPresent(appCtx)
+                } catch (_: Throwable) {
                     aria2cInitialized = false
                 }
                 ytDlpInitialized = true
@@ -140,6 +152,42 @@ object TurboSaverEngine {
             } finally {
                 ytDlpInitializing = false
             }
+        }
+    }
+
+    /**
+     * Safely initializes the optional aria2c module without coupling to a specific package wrapper version.
+     * Supports Aria2c.getInstance().init(ctx), Kotlin object INSTANCE.init(ctx), static init(ctx),
+     * and native libaria2c.so presence inside nativeLibraryDir.
+     */
+    private fun initAria2cIfPresent(appCtx: Context): Boolean {
+        val candidates = listOf(
+            "com.yausername.aria2c.Aria2c",
+            "com.yausername.youtubedl_android.Aria2c"
+        )
+        for (className in candidates) {
+            try {
+                val cls = Class.forName(className)
+                val target: Any? = try {
+                    cls.getMethod("getInstance").invoke(null)
+                } catch (_: Throwable) {
+                    try {
+                        cls.getField("INSTANCE").get(null)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                val initMethod = cls.getMethod("init", Context::class.java)
+                initMethod.invoke(target, appCtx)
+                return true
+            } catch (_: Throwable) {
+                // Try next candidate
+            }
+        }
+        return try {
+            File(appCtx.applicationInfo.nativeLibraryDir, "libaria2c.so").exists()
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -645,7 +693,6 @@ object TurboSaverEngine {
                     var bestM4a: Pair<Int, Triple<String, Long, Int>>? = null // bitrate -> (url, bytes, kbps)
                     var bestWebm: Pair<Int, Triple<String, Long, Int>>? = null
 
-                    data class AdaptVideo(val height: Int, val isAvc: Boolean, val url: String, val bytes: Long)
                     val adaptVideos = mutableListOf<AdaptVideo>()
 
                     for (i in 0 until adaptive.length()) {
@@ -1805,17 +1852,15 @@ object TurboSaverEngine {
         val outPrefix = "ytdlp_${stamp}_"
         val cookieForSite = getSafeCookie(targetUrl)
 
-        data class Tier(val name: String, val useAria2: Boolean, val safeSingleStream: Boolean, val withCookie: Boolean)
-        val tiers = buildList {
-            if (aria2cInitialized) {
-                add(Tier("aria2c 16x Turbo", useAria2 = true, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
-            }
-            add(Tier("Resumable Native", useAria2 = false, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
-            if (!isAudioTarget) {
-                add(Tier("Safe Single-Stream", useAria2 = false, safeSingleStream = true, withCookie = false))
-            } else {
-                add(Tier("Safe Audio Fallback", useAria2 = false, safeSingleStream = true, withCookie = false))
-            }
+        val tiers = ArrayList<DlTier>()
+        if (aria2cInitialized) {
+            tiers.add(DlTier("aria2c 16x Turbo", useAria2 = true, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
+        }
+        tiers.add(DlTier("Resumable Native", useAria2 = false, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
+        if (!isAudioTarget) {
+            tiers.add(DlTier("Safe Single-Stream", useAria2 = false, safeSingleStream = true, withCookie = false))
+        } else {
+            tiers.add(DlTier("Safe Audio Fallback", useAria2 = false, safeSingleStream = true, withCookie = false))
         }
 
         var lastErr = "Could not download media stream."
@@ -2669,13 +2714,15 @@ object TurboSaverEngine {
                         }
                         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: continue
                         insertedUri = uri
-                        resolver.openOutputStream(uri)?.use { out ->
+                        val outStream = resolver.openOutputStream(uri)
+                        if (outStream == null) {
+                            try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                            continue
+                        }
+                        outStream.use { out ->
                             FileInputStream(srcFile).use { input ->
                                 input.copyTo(out, bufferSize = 256 * 1024)
                             }
-                        } ?: run {
-                            try { resolver.delete(uri, null, null) } catch (_: Exception) {}
-                            continue
                         }
                         values.clear()
                         values.put(MediaStore.Downloads.IS_PENDING, 0)

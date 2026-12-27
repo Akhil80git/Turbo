@@ -33,7 +33,18 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android-project
-        run: gradle assembleDebug --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log; then
+            echo "### Build Error Details" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            grep -E "^e: |FAILURE:|What went wrong|Caused by:|Execution failed|Unresolved reference|Could not resolve|Could not find|error:|Duplicate class|Manifest merger failed" -A 3 /tmp/gradle.log | head -n 80 >> "$GITHUB_STEP_SUMMARY" || tail -n 60 /tmp/gradle.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "=== EXACT ERROR LINES ==="
+            grep -E "^e: |FAILURE:|What went wrong|Caused by:|Execution failed|Unresolved reference|Could not resolve|Could not find|error:|Duplicate class|Manifest merger failed" -A 3 /tmp/gradle.log | head -n 80 || true
+            exit 1
+          fi
 
       - name: Rename APK to TurboBrowser-v3.1-NEW.apk
         run: |
