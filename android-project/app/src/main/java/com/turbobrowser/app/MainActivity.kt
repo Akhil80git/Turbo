@@ -2117,6 +2117,9 @@ class MainActivity : AppCompatActivity() {
         if (::btnHomeEdit.isInitialized) {
             btnHomeEdit.visibility = if (isNoAccountsTemplate) View.GONE else View.VISIBLE
         }
+        if (::btnHomeApps.isInitialized) {
+            btnHomeApps.visibility = if (isNoAccountsTemplate) View.GONE else View.VISIBLE
+        }
         if (::homeGestureTip.isInitialized) {
             homeGestureTip.text = if (isNoAccountsTemplate) {
                 "Tap any app to open · Change template in Settings"

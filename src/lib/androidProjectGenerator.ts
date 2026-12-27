@@ -102,7 +102,8 @@ export function generateAndroidProjectFiles(
   const workflowYaml = workflowRaw
     .replaceAll('Build TurboBrowser APK', `Build ${appName} APK`)
     .replaceAll('Upload TurboBrowser APK', `Upload ${appName} APK`)
-    .replaceAll('TurboBrowser-debug-apk', `${safeSlug}-debug-apk`);
+    .replaceAll('TurboBrowser-v2-debug-apk', `${safeSlug}-v2-debug-apk`)
+    .replaceAll('TurboBrowser-debug-apk', `${safeSlug}-v2-debug-apk`);
 
   const kotlinFiles: GeneratedFile[] = Object.entries(kotlinModules)
     .sort(([a], [b]) => {
