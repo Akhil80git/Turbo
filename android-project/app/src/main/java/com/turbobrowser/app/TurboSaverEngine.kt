@@ -191,6 +191,11 @@ object TurboSaverEngine {
         }
     }
 
+    private fun isYouTubeOrGoogleVideoUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("youtube.com") || u.contains("youtu.be") || u.contains("googlevideo.com")
+    }
+
     fun updateYtDlpEngine(context: Context, onDone: (success: Boolean, message: String) -> Unit) {
         val appCtx = context.applicationContext
         executor.execute {
@@ -570,8 +575,8 @@ object TurboSaverEngine {
         val options = mutableListOf<SaverMediaOption>()
         val seenUrls = HashSet<String>()
 
-        // InnerTube clients in priority order. IMPORTANT: ANDROID_VR / IOS / ANDROID must NOT send WebView Referer/Cookie
-        // to googlevideo.com or YouTube responds with HTTP 403 Forbidden!
+        // InnerTube clients used ONLY to fetch clean title & approximate file sizes fast.
+        // Actual downloads ALWAYS go through built-in yt-dlp + FFmpeg so YouTube never kills them with HTTP 403!
         val clients = listOf(
             YtClientSpec("ANDROID_VR", "1.60.19", "28", YT_VR_UA) {
                 put("androidSdkVersion", 32)
@@ -585,37 +590,30 @@ object TurboSaverEngine {
                 put("deviceModel", "iPhone16,2")
                 put("osName", "iPhone")
                 put("osVersion", "18.1.0.22B83")
-            },
-            YtClientSpec("ANDROID", "20.10.38", "3", YT_ANDROID_UA) {
-                put("androidSdkVersion", 34)
-                put("osName", "Android")
-                put("osVersion", "14")
-            },
-            YtClientSpec("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", "85", DESKTOP_UA, sendReferer = true)
+            }
         )
 
-        for (spec in clients) {
-            val hasFullMp4WithAudio = options.any { !it.isAudio && !it.isThumbnail && (it.label.contains("MP4 + Audio") || it.pairedAudioUrl != null) }
-            val hasAudio = options.any { it.isAudio }
-            if (hasFullMp4WithAudio && hasAudio) break
+        var est1080 = 0L
+        var est720 = 0L
+        var est480 = 0L
+        var estAudio = 0L
+        var estAudioKbps = 0
 
+        for (spec in clients) {
+            if (est1080 > 0L || est720 > 0L) break
             var conn: HttpURLConnection? = null
             try {
                 val apiUrl = URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
                 conn = (apiUrl.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 7000
-                    readTimeout = 9000
+                    connectTimeout = 6000
+                    readTimeout = 8000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("User-Agent", spec.userAgent)
                     setRequestProperty("X-YouTube-Client-Name", spec.clientId)
                     setRequestProperty("X-YouTube-Client-Version", spec.version)
                     setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-                    if (spec.sendWebCookie) {
-                        val cookie = getSafeCookie("https://www.youtube.com")
-                        if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
-                    }
                 }
 
                 val clientObj = JSONObject()
@@ -631,10 +629,6 @@ object TurboSaverEngine {
                     .put("racyCheckOk", true)
                     .put("context", JSONObject().put("client", clientObj))
 
-                if (spec.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
-                    body.put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
-                }
-
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
                     it.write(body.toString())
                     it.flush()
@@ -649,150 +643,38 @@ object TurboSaverEngine {
                 }
                 val streaming = root.optJSONObject("streamingData") ?: continue
 
-                // Exact matching headers ONLY (NO mismatched Referer/Cookie!)
-                val streamHeaders = buildMap {
-                    put("User-Agent", spec.userAgent)
-                    put("Accept", "*/*")
-                    put("Accept-Encoding", "identity")
-                    if (spec.sendReferer) put("Referer", "https://www.youtube.com/")
-                }
-
-                // 1. Direct muxed MP4+Audio formats (e.g. itag 18 / 22)
-                val formats = streaming.optJSONArray("formats")
-                if (formats != null) {
-                    val muxedList = mutableListOf<Pair<Int, SaverMediaOption>>()
-                    for (i in 0 until formats.length()) {
-                        val f = formats.optJSONObject(i) ?: continue
-                        val rawUrl = f.optString("url", "")
-                        if (rawUrl.isBlank()) continue
-                        val cleanUrl = cleanStreamUrl(rawUrl)
-                        if (!seenUrls.add(cleanUrl)) continue
-                        val mime = f.optString("mimeType", "video/mp4").substringBefore(";")
-                        if (!mime.contains("mp4")) continue
-                        val height = f.optInt("height", 0)
-                        val bytes = f.optLong("contentLength", 0L)
-                        val quality = f.optString("qualityLabel", "").ifBlank { if (height > 0) "${height}p" else "MP4" }
-                        val sizeMb = approxSizeLabel(bytes)
-                        muxedList.add(
-                            height to SaverMediaOption(
-                                label = "Full Video $quality (MP4 + Audio$sizeMb)",
-                                url = cleanUrl,
-                                extension = "mp4",
-                                mimeType = "video/mp4",
-                                headers = streamHeaders,
-                                expectedBytes = bytes
-                            )
-                        )
-                    }
-                    muxedList.sortedByDescending { it.first }.forEach { options.add(it.second) }
-                }
-
-                // 2. Adaptive streams — pick best M4A audio (mp4a) AND pair it with best H.264 (avc1) video so MediaMuxer merges Video+Audio cleanly!
                 val adaptive = streaming.optJSONArray("adaptiveFormats")
                 if (adaptive != null) {
-                    var bestM4a: Pair<Int, Triple<String, Long, Int>>? = null // bitrate -> (url, bytes, kbps)
-                    var bestWebm: Pair<Int, Triple<String, Long, Int>>? = null
-
                     val adaptVideos = mutableListOf<AdaptVideo>()
-
                     for (i in 0 until adaptive.length()) {
                         val f = adaptive.optJSONObject(i) ?: continue
-                        val rawUrl = f.optString("url", "")
-                        if (rawUrl.isBlank()) continue
                         val fullMime = f.optString("mimeType", "").lowercase()
                         val baseMime = fullMime.substringBefore(";").trim()
                         val bitrate = f.optInt("bitrate", 0)
                         val bytes = f.optLong("contentLength", 0L)
-                        val cleanUrl = cleanStreamUrl(rawUrl)
-
+                        if (bytes <= 0L) continue
                         when (baseMime) {
                             "audio/mp4" -> {
-                                if (bestM4a == null || bitrate > bestM4a.first) {
-                                    bestM4a = bitrate to Triple(cleanUrl, bytes, bitrate / 1000)
-                                }
-                            }
-                            "audio/webm" -> {
-                                if (bestWebm == null || bitrate > bestWebm.first) {
-                                    bestWebm = bitrate to Triple(cleanUrl, bytes, bitrate / 1000)
+                                if (bytes > estAudio) {
+                                    estAudio = bytes
+                                    estAudioKbps = bitrate / 1000
                                 }
                             }
                             "video/mp4" -> {
                                 val h = f.optInt("height", 0)
-                                if (h in listOf(1080, 720, 480, 360)) {
-                                    val isAvc = fullMime.contains("avc1")
-                                    adaptVideos.add(AdaptVideo(h, isAvc, cleanUrl, bytes))
+                                if (h in listOf(1080, 720, 480)) {
+                                    adaptVideos.add(AdaptVideo(h, fullMime.contains("avc1"), "", bytes))
                                 }
                             }
                         }
                     }
-
-                    // Prefer avc1 (H.264) because Android MediaMuxer supports avc1 + mp4a universally!
-                    val pairAudio = bestM4a?.second
-                    val bestByHeight = adaptVideos
-                        .groupBy { it.height }
-                        .mapNotNull { (_, list) ->
-                            list.sortedWith(compareByDescending<AdaptVideo> { it.isAvc }.thenByDescending { it.bytes }).firstOrNull()
-                        }
-                        .sortedByDescending { it.height }
-
-                    // Add merged HD video+audio options (prefer 1080p, 720p, 480p)
-                    if (options.none { it.heightLabelEquals("1080") || it.heightLabelEquals("720") }) {
-                        bestByHeight.filter { it.isAvc || pairAudio == null }.take(2).forEach { v ->
-                            if (seenUrls.add(v.url)) {
-                                val canMerge = v.isAvc && pairAudio != null
-                                val totalEst = v.bytes + (if (canMerge) pairAudio!!.second else 0L)
-                                val sizeStr = approxSizeLabel(totalEst)
-                                val label = if (canMerge) {
-                                    "Full Video ${v.height}p HD (MP4 + Audio$sizeStr)"
-                                } else {
-                                    "Video ${v.height}p HD (MP4 Video Only$sizeStr)"
-                                }
-                                options.add(
-                                    SaverMediaOption(
-                                        label = label,
-                                        url = v.url,
-                                        extension = "mp4",
-                                        mimeType = "video/mp4",
-                                        headers = streamHeaders,
-                                        pairedAudioUrl = if (canMerge) pairAudio!!.first else null,
-                                        pairedAudioHeaders = if (canMerge) streamHeaders else emptyMap(),
-                                        expectedBytes = totalEst
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    // Add best audio-only download option
-                    if (options.none { it.isAudio }) {
-                        val m4a = bestM4a?.second
-                        val webm = bestWebm?.second
-                        if (m4a != null && seenUrls.add(m4a.first)) {
-                            val kbps = if (m4a.third > 0) " · ${m4a.third} kbps" else ""
-                            options.add(
-                                SaverMediaOption(
-                                    label = "Full Audio (M4A$kbps${approxSizeLabel(m4a.second)})",
-                                    url = m4a.first,
-                                    extension = "m4a",
-                                    mimeType = "audio/mp4",
-                                    isAudio = true,
-                                    headers = streamHeaders,
-                                    expectedBytes = m4a.second
-                                )
-                            )
-                        } else if (webm != null && seenUrls.add(webm.first)) {
-                            val kbps = if (webm.third > 0) " · ${webm.third} kbps" else ""
-                            options.add(
-                                SaverMediaOption(
-                                    label = "Full Audio (WEBM$kbps${approxSizeLabel(webm.second)})",
-                                    url = webm.first,
-                                    extension = "webm",
-                                    mimeType = "audio/webm",
-                                    isAudio = true,
-                                    headers = streamHeaders,
-                                    expectedBytes = webm.second
-                                )
-                            )
+                    adaptVideos.groupBy { it.height }.forEach { (h, list) ->
+                        val picked = list.sortedWith(compareByDescending<AdaptVideo> { it.isAvc }.thenByDescending { it.bytes }).firstOrNull()
+                        val b = picked?.bytes ?: 0L
+                        when (h) {
+                            1080 -> if (b > est1080) est1080 = b
+                            720 -> if (b > est720) est720 = b
+                            480 -> if (b > est480) est480 = b
                         }
                     }
                 }
@@ -802,51 +684,96 @@ object TurboSaverEngine {
             }
         }
 
-        // Layer 2: Fast public Piped / Invidious JSON API fallback
-        if (options.none { !it.isThumbnail }) {
-            val apiResult = resolveYouTubeViaPublicApis(videoId, bestTitle)
-            if (apiResult.first.isNotBlank()) bestTitle = apiResult.first
-            apiResult.second.forEach { opt ->
-                if (seenUrls.add(opt.url)) options.add(opt)
-            }
-        }
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+        val size1080 = approxSizeLabel(if (est1080 > 0L) est1080 + estAudio else 0L)
+        val size720 = approxSizeLabel(if (est720 > 0L) est720 + estAudio else 0L)
+        val size480 = approxSizeLabel(if (est480 > 0L) est480 + estAudio else 0L)
+        val audioKbps = if (estAudioKbps > 0) " · $estAudioKbps kbps" else ""
+        val sizeM4a = approxSizeLabel(estAudio)
 
-        val hasFullMedia = options.any { !it.isThumbnail }
-        if (hasFullMedia) {
-            options.add(
-                SaverMediaOption(
-                    label = "Save Thumbnail (JPG)",
-                    url = thumb,
-                    extension = "jpg",
-                    mimeType = "image/jpeg",
-                    isThumbnail = true
-                )
+        // All YouTube options run through built-in yt-dlp + FFmpeg (403-proof, auto-resuming, lossless merge!)
+        options.add(
+            SaverMediaOption(
+                label = "Full Video 1080p HD (MP4 + Audio$size1080)",
+                url = watchUrl,
+                extension = "mp4",
+                mimeType = "video/mp4",
+                expectedBytes = if (est1080 > 0L) est1080 + estAudio else 0L,
+                useYtDlp = true,
+                ytDlpMode = "video_1080"
             )
-            return SaverResolveResult(
-                sourceUrl = url,
-                platform = "YouTube",
-                title = bestTitle,
-                thumbnailUrl = thumb,
-                options = options
+        )
+        options.add(
+            SaverMediaOption(
+                label = "Full Video 720p HD (MP4 + Audio$size720)",
+                url = watchUrl,
+                extension = "mp4",
+                mimeType = "video/mp4",
+                expectedBytes = if (est720 > 0L) est720 + estAudio else 0L,
+                useYtDlp = true,
+                ytDlpMode = "video_720"
             )
-        }
+        )
+        options.add(
+            SaverMediaOption(
+                label = "Full Video 480p Fast (MP4 + Audio$size480)",
+                url = watchUrl,
+                extension = "mp4",
+                mimeType = "video/mp4",
+                expectedBytes = if (est480 > 0L) est480 + estAudio else 0L,
+                useYtDlp = true,
+                ytDlpMode = "video_480"
+            )
+        )
+        options.add(
+            SaverMediaOption(
+                label = "Best Movie / Max Quality (MP4 · yt-dlp)",
+                url = watchUrl,
+                extension = "mp4",
+                mimeType = "video/mp4",
+                useYtDlp = true,
+                ytDlpMode = "video_best"
+            )
+        )
+        options.add(
+            SaverMediaOption(
+                label = "Full Audio (M4A$audioKbps$sizeM4a)",
+                url = watchUrl,
+                extension = "m4a",
+                mimeType = "audio/mp4",
+                isAudio = true,
+                expectedBytes = estAudio,
+                useYtDlp = true,
+                ytDlpMode = "audio_m4a"
+            )
+        )
+        options.add(
+            SaverMediaOption(
+                label = "Music / Audio MP3 (Best Quality · FFmpeg)",
+                url = watchUrl,
+                extension = "mp3",
+                mimeType = "audio/mpeg",
+                isAudio = true,
+                useYtDlp = true,
+                ytDlpMode = "audio_mp3"
+            )
+        )
+        options.add(
+            SaverMediaOption(
+                label = "Save Thumbnail (JPG)",
+                url = thumb,
+                extension = "jpg",
+                mimeType = "image/jpeg",
+                isThumbnail = true
+            )
+        )
 
         return SaverResolveResult(
-            sourceUrl = url,
+            sourceUrl = watchUrl,
             platform = "YouTube",
             title = bestTitle,
             thumbnailUrl = thumb,
-            options = listOf(
-                SaverMediaOption(
-                    label = "Save Thumbnail (JPG)",
-                    url = thumb,
-                    extension = "jpg",
-                    mimeType = "image/jpeg",
-                    isThumbnail = true
-                )
-            ),
-            needsBrowserExtraction = true,
-            preferredSniffUrl = "https://m.youtube.com/watch?v=$videoId"
+            options = options
         )
     }
 
@@ -1850,17 +1777,21 @@ object TurboSaverEngine {
         }
 
         val outPrefix = "ytdlp_${stamp}_"
-        val cookieForSite = getSafeCookie(targetUrl)
+        val isYouTube = isYouTubeOrGoogleVideoUrl(targetUrl)
+        val cookieForSite = if (isYouTube) "" else getSafeCookie(targetUrl)
 
         val tiers = ArrayList<DlTier>()
-        if (aria2cInitialized) {
-            tiers.add(DlTier("aria2c 16x Turbo", useAria2 = true, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
-        }
-        tiers.add(DlTier("Resumable Native", useAria2 = false, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
-        if (!isAudioTarget) {
-            tiers.add(DlTier("Safe Single-Stream", useAria2 = false, safeSingleStream = true, withCookie = false))
+        if (isYouTube) {
+            // YouTube throttles 16-connection aria2c floods with HTTP 403! Use native yt-dlp with client rotation + chunking instead.
+            tiers.add(DlTier("YouTube HD Native", useAria2 = false, safeSingleStream = false, withCookie = false))
+            tiers.add(DlTier("YouTube 403-Bypass", useAria2 = false, safeSingleStream = false, withCookie = false))
+            tiers.add(DlTier(if (isAudioTarget) "Safe Audio Fallback" else "Safe Single-Stream", useAria2 = false, safeSingleStream = true, withCookie = false))
         } else {
-            tiers.add(DlTier("Safe Audio Fallback", useAria2 = false, safeSingleStream = true, withCookie = false))
+            if (aria2cInitialized) {
+                tiers.add(DlTier("aria2c 16x Turbo", useAria2 = true, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
+            }
+            tiers.add(DlTier("Resumable Native", useAria2 = false, safeSingleStream = false, withCookie = cookieForSite.isNotBlank()))
+            tiers.add(DlTier(if (isAudioTarget) "Safe Audio Fallback" else "Safe Single-Stream", useAria2 = false, safeSingleStream = true, withCookie = false))
         }
 
         var lastErr = "Could not download media stream."
@@ -1870,11 +1801,16 @@ object TurboSaverEngine {
                 return SaverDownloadResult(false, errorMessage = "Download cancelled.")
             }
 
+            // Clear stale .part files only when switching into a different tier format so merges never corrupt
+            if (idx > 0) {
+                tempDir.listFiles()?.filter { it.name.startsWith(outPrefix) }?.forEach { try { it.delete() } catch (_: Exception) {} }
+            }
+
             val processId = "turbo_dl_${stamp}_$idx"
             activeYtDlpProcessId = processId
             val stagePrefix = when {
                 idx == 0 && tier.useAria2 -> "Turbo 16x"
-                idx == 0 -> "Fast Engine"
+                idx == 0 -> "Turbo Engine"
                 else -> "Auto-Retry ${idx}"
             }
             emitProgress(
@@ -1890,14 +1826,13 @@ object TurboSaverEngine {
                 addOption("--restrict-filenames")
                 addOption("--no-check-certificates")
                 addOption("--continue")
-                addOption("--ignore-errors")
-                addOption("--retries", "infinite")
-                addOption("--fragment-retries", "infinite")
+                addOption("--retries", "25")
+                addOption("--fragment-retries", "25")
                 addOption("--file-access-retries", "10")
                 addOption("--socket-timeout", "45")
                 addOption("--retry-sleep", "2")
                 addOption("--fixup", "warn")
-                addOption("--force-overwrites")
+                addOption("--newline")
                 // Keep output path clean ASCII so huge movie titles with emoji/special chars never fail!
                 addOption("-o", File(tempDir, "${outPrefix}media.%(ext)s").absolutePath)
 
@@ -1905,11 +1840,24 @@ object TurboSaverEngine {
                     addOption("--downloader", "libaria2c.so")
                     addOption(
                         "--downloader-args",
-                        "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --continue=true --max-tries=15 --retry-wait=3 --timeout=60 --connect-timeout=30 --min-split-size=1M"
+                        "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --continue=true --max-tries=20 --retry-wait=3 --timeout=60 --connect-timeout=30 --min-split-size=1M --summary-interval=1"
                     )
+                } else if (isYouTube) {
+                    if (idx == 0) {
+                        addOption("--extractor-args", "youtube:player_client=android_vr,ios,android")
+                        addOption("--concurrent-fragments", "4")
+                        addOption("--http-chunk-size", "10M")
+                    } else if (idx == 1) {
+                        addOption("--extractor-args", "youtube:player_client=ios,mweb,tv_embedded")
+                        addOption("--concurrent-fragments", "2")
+                        addOption("--http-chunk-size", "2M")
+                    } else {
+                        addOption("--extractor-args", "youtube:player_client=android,ios")
+                        addOption("--http-chunk-size", "1M")
+                    }
                 } else {
                     addOption("--concurrent-fragments", "8")
-                    addOption("--http-chunk-size", "10M")
+                    addOption("--http-chunk-size", "4M")
                 }
 
                 if (tier.withCookie && cookieForSite.isNotBlank()) {
@@ -1918,11 +1866,18 @@ object TurboSaverEngine {
 
                 when {
                     mode == "direct_aria2" -> {
-                        // Download direct file as-is without re-encoding
                         addOption("-f", "best/b")
+                    }
+                    mode == "video_1080" && !tier.safeSingleStream -> {
+                        addOption("-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b")
+                        addOption("--merge-output-format", "mp4")
                     }
                     mode == "video_720" && !tier.safeSingleStream -> {
                         addOption("-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b")
+                        addOption("--merge-output-format", "mp4")
+                    }
+                    mode == "video_480" && !tier.safeSingleStream -> {
+                        addOption("-f", "bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b")
                         addOption("--merge-output-format", "mp4")
                     }
                     mode == "audio_mp3" -> {
@@ -1952,14 +1907,18 @@ object TurboSaverEngine {
             try {
                 YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
                     if (cancelFlag.get()) return@execute
+                    val safeLine = line ?: ""
+                    if (safeLine.contains("ERROR:", ignoreCase = false)) {
+                        lastErr = safeLine.substringAfter("ERROR:").trim().take(160)
+                    }
                     val now = System.currentTimeMillis()
                     if (now - lastProgressEmit >= 180L || progress >= 99f) {
                         lastProgressEmit = now
                         val pct = if (progress >= 0f) progress.toInt().coerceIn(0, 99) else -1
                         val stage = when {
-                            line.contains("[Merger]", true) -> "Merging HD Video + Audio (FFmpeg)..."
-                            line.contains("[Fixup", true) -> "Finalizing movie container..."
-                            line.contains("[ExtractAudio]", true) -> "Converting to ${fallbackExt.uppercase()} (FFmpeg)..."
+                            safeLine.contains("[Merger]", true) -> "Merging HD Video + Audio (FFmpeg)..."
+                            safeLine.contains("[Fixup", true) -> "Finalizing movie container..."
+                            safeLine.contains("[ExtractAudio]", true) -> "Converting to ${fallbackExt.uppercase()} (FFmpeg)..."
                             etaInSeconds > 0L -> "$stagePrefix downloading (ETA ${etaInSeconds}s)..."
                             else -> "$stagePrefix downloading..."
                         }
@@ -1967,7 +1926,7 @@ object TurboSaverEngine {
                     }
                 }
             } catch (e: Exception) {
-                lastErr = e.message?.take(140) ?: "Stream error in $stagePrefix"
+                lastErr = e.message?.take(160) ?: "Stream error in $stagePrefix"
             } finally {
                 if (activeYtDlpProcessId == processId) activeYtDlpProcessId = null
             }
@@ -2095,15 +2054,28 @@ object TurboSaverEngine {
                     return@execute
                 }
 
-                if (option.useYtDlp) {
+                // Never send raw googlevideo.com links over HttpURLConnection — route straight to yt-dlp + FFmpeg!
+                val isRawGoogleVideo = option.url.lowercase().contains("googlevideo.com")
+                if (option.useYtDlp || (isRawGoogleVideo && !option.isThumbnail)) {
+                    val target = if (option.useYtDlp) option.url else fallbackSourceUrl.ifBlank { option.url }
+                    val mode = if (option.useYtDlp && option.ytDlpMode.isNotBlank()) {
+                        option.ytDlpMode
+                    } else when {
+                        option.isAudio && option.extension == "mp3" -> "audio_mp3"
+                        option.isAudio -> "audio_m4a"
+                        option.label.contains("1080p", true) -> "video_1080"
+                        option.label.contains("720p", true) -> "video_720"
+                        option.label.contains("480p", true) -> "video_480"
+                        else -> "video_best"
+                    }
                     val res = executeYtDlpDownload(
                         context = appCtx,
-                        targetUrl = option.url,
+                        targetUrl = target,
                         title = title,
                         safeName = safeName,
                         stamp = stamp,
                         tempDir = tempDir,
-                        mode = option.ytDlpMode,
+                        mode = mode,
                         fallbackExt = option.extension,
                         fallbackMime = option.mimeType,
                         isAudioTarget = option.isAudio,
