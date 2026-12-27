@@ -24,18 +24,25 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Verify v2.1 Source
+      - name: Verify v3.0 Source
         run: |
-          grep -E "versionCode|versionName" android-project/app/build.gradle.kts
+          grep -E "applicationId|versionCode|versionName" android-project/app/build.gradle.kts
+          cat android-project/app/src/main/res/values/strings.xml
+          grep -n "renderSimpleHomeGrid\|TEMPLATE_SIMPLE" android-project/app/src/main/java/com/turbobrowser/app/MainActivity.kt
           ls -lh android-project/app/src/main/res/drawable-nodpi/
 
       - name: Build Debug APK
         working-directory: android-project
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload TurboBrowser APK
+      - name: Rename APK to TurboBrowser-v3-NEW.apk
+        run: |
+          cp android-project/app/build/outputs/apk/debug/app-debug.apk android-project/app/build/outputs/apk/debug/TurboBrowser-v3-NEW.apk
+          ls -lh android-project/app/build/outputs/apk/debug/TurboBrowser-v3-NEW.apk
+
+      - name: Upload TurboBrowser v3 APK
         uses: actions/upload-artifact@v4
         with:
-          name: TurboBrowser-v2.1-debug-apk
-          path: android-project/app/build/outputs/apk/debug/app-debug.apk
+          name: TurboBrowser-v3-apk
+          path: android-project/app/build/outputs/apk/debug/TurboBrowser-v3-NEW.apk
           retention-days: 30

@@ -135,21 +135,41 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- Tiny Subtle Settings Gear Icon — Home Screen ONLY (auto-hides when any site opens) -->
-                    <ImageButton
-                        android:id="@+id/btnHomeSettings"
-                        android:layout_width="30dp"
-                        android:layout_height="30dp"
+                    <!-- Top-Right Home Actions: Dark/Light Toggle + Settings Gear (Home Screen ONLY) -->
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
                         android:layout_gravity="top|end"
                         android:layout_marginTop="20dp"
                         android:layout_marginEnd="14dp"
-                        android:alpha="0.78"
-                        android:background="?attr/selectableItemBackgroundBorderless"
-                        android:contentDescription="Manage spaces and apps"
-                        android:padding="7dp"
-                        android:scaleType="fitCenter"
-                        android:src="@drawable/ic_nav_settings"
-                        android:tint="@color/tb_text_secondary" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageButton
+                            android:id="@+id/btnHomeThemeToggle"
+                            android:layout_width="30dp"
+                            android:layout_height="30dp"
+                            android:layout_marginEnd="4dp"
+                            android:alpha="0.86"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="Toggle dark or light theme"
+                            android:padding="7dp"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_nav_theme"
+                            android:tint="@color/tb_text_secondary" />
+
+                        <ImageButton
+                            android:id="@+id/btnHomeSettings"
+                            android:layout_width="30dp"
+                            android:layout_height="30dp"
+                            android:alpha="0.86"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="Settings"
+                            android:padding="7dp"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_nav_settings"
+                            android:tint="@color/tb_text_secondary" />
+                    </LinearLayout>
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -189,7 +209,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="Fast · Private · Ad-Free"
+                                android:text="v3.0 · Fast · Private · Ad-Free"
                                 android:textColor="@color/tb_text_secondary"
                                 android:textSize="11.5sp" />
                         </LinearLayout>
@@ -531,7 +551,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Settings · v2.1"
+                    android:text="Settings · v3.0"
                     android:textColor="#FFFFFF"
                     android:textSize="22sp"
                     android:textStyle="bold" />

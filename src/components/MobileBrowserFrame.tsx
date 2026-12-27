@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUp,
   Bookmark,
+  Calculator,
   Check,
   ChevronRight,
   Clock,
@@ -147,6 +148,7 @@ type OverlaySheet =
   | 'templates'
   | 'wallpapers'
   | 'notes'
+  | 'calculator'
   | 'bookmarks'
   | 'history'
   | 'addSite'
@@ -214,6 +216,10 @@ export function MobileBrowserFrame({
       return '';
     }
   });
+  const [calcExpr, setCalcExpr] = useState<string>('0');
+  const [calcPrev, setCalcPrev] = useState<number | null>(null);
+  const [calcOp, setCalcOp] = useState<string>('');
+  const [calcReset, setCalcReset] = useState<boolean>(false);
   const [extAppFilter, setExtAppFilter] = useState('');
   const [lockOverlayMode, setLockOverlayMode] = useState<PatternLockMode | null>(() =>
     appLockEnabled ? 'UNLOCK' : null
@@ -679,16 +685,27 @@ export function MobileBrowserFrame({
               )}
 
               <div className="relative space-y-4">
-                {/* Tiny Subtle Settings Gear Icon — Home Screen ONLY (auto-hides when any website/app opens) */}
-                <button
-                  type="button"
-                  onClick={() => setSheet('settings')}
-                  aria-label="Browser settings"
-                  title="Settings"
-                  className="absolute right-0.5 top-0 z-10 flex h-7 w-7 items-center justify-center rounded-full border border-slate-300/60 bg-white/75 text-slate-500 backdrop-blur-sm transition-colors hover:border-slate-400 hover:text-slate-900 dark:border-white/15 dark:bg-[#131A26]/80 dark:text-slate-400 dark:hover:border-white/30 dark:hover:text-white"
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                </button>
+                {/* Top-Right Home Actions: Dark/Light Toggle + Settings Gear (Home Screen ONLY) */}
+                <div className="absolute right-0.5 top-0 z-10 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onToggleTheme}
+                    aria-label="Toggle dark or light theme"
+                    title={isDark ? 'Switch to Light mode' : 'Switch to Dark mode'}
+                    className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-300/60 bg-white/75 text-slate-600 backdrop-blur-sm transition-colors hover:border-slate-400 hover:text-slate-900 dark:border-white/15 dark:bg-[#131A26]/80 dark:text-slate-300 dark:hover:border-white/30 dark:hover:text-white"
+                  >
+                    {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSheet('settings')}
+                    aria-label="Browser settings"
+                    title="Settings"
+                    className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-300/60 bg-white/75 text-slate-500 backdrop-blur-sm transition-colors hover:border-slate-400 hover:text-slate-900 dark:border-white/15 dark:bg-[#131A26]/80 dark:text-slate-400 dark:hover:border-white/30 dark:hover:text-white"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                  </button>
+                </div>
 
                 {/* Compact Centered Brand Hero */}
                 <div className="flex flex-col items-center pt-1.5 text-center">
@@ -711,10 +728,10 @@ export function MobileBrowserFrame({
                     )}
                   </div>
                   <h2 className="mt-1.5 font-display text-xl font-bold leading-tight tracking-tight text-slate-900 dark:text-white">
-                    {config.appName.trim() || 'TurboBrowser'}
+                    {config.appName.trim() || 'TurboBrowser'} v3
                   </h2>
                   <p className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
-                    {activeTab.isIncognito ? 'Private session · No history' : 'Fast · Private · Ad-Free'}
+                    {activeTab.isIncognito ? 'Private session · No history' : 'v3.0 · Fast · Private · Ad-Free'}
                   </p>
                 </div>
 
@@ -804,6 +821,42 @@ export function MobileBrowserFrame({
                           Notes
                         </span>
                       </button>
+                    </div>
+
+                    <div className="mt-5 grid grid-cols-3 justify-items-center gap-x-2">
+                      <button
+                        type="button"
+                        onClick={() => setSheet('calculator')}
+                        className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
+                      >
+                        <div className="flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border border-white/25 bg-[#8B5CF6] shadow-md transition-transform group-hover:-translate-y-0.5">
+                          <Calculator className="h-7 w-7 text-white" />
+                        </div>
+                        <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
+                          Calculator
+                        </span>
+                      </button>
+                      {[
+                        { name: 'ChatGPT', url: 'https://chatgpt.com', accent: '#10A37F' },
+                        { name: 'Translate', url: 'https://translate.google.com', accent: '#4285F4' },
+                      ].map((site) => (
+                        <button
+                          key={site.url}
+                          type="button"
+                          onClick={() => onNavigate(site.url)}
+                          className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
+                        >
+                          <SiteIcon
+                            name={site.name}
+                            url={site.url}
+                            fallbackColor={site.accent}
+                            className="h-[58px] w-[58px] rounded-[18px] border border-slate-900/10 shadow-md transition-transform group-hover:-translate-y-0.5 dark:border-white/20"
+                          />
+                          <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
+                            {site.name}
+                          </span>
+                        </button>
+                      ))}
                     </div>
                   </div>
                 ) : (
@@ -1913,6 +1966,84 @@ export function MobileBrowserFrame({
                     >
                       Save
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Built-in Calculator Sheet */}
+              {sheet === 'calculator' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between px-1">
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      Calculator
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setSheet('none')}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <div className="truncate rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-right font-mono text-2xl font-bold text-slate-900 dark:border-slate-700 dark:bg-[#0F172A] dark:text-white">
+                    {calcExpr}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {['C', '⌫', '÷', '×', '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '=', '0', '.', '%', 'AC'].map((key) => {
+                      const isOp = ['÷', '×', '-', '+', '='].includes(key);
+                      const isClr = ['C', 'AC', '⌫'].includes(key);
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => {
+                            const run = (a: number, b: number, op: string) => {
+                              if (op === '+') return a + b;
+                              if (op === '-') return a - b;
+                              if (op === '×') return a * b;
+                              if (op === '÷') return b === 0 ? NaN : a / b;
+                              return b;
+                            };
+                            const fmt = (v: number) =>
+                              !Number.isFinite(v) ? 'Error' : Number(v.toFixed(6)).toString();
+                            if (key === 'C' || key === 'AC') {
+                              setCalcExpr('0'); setCalcPrev(null); setCalcOp(''); setCalcReset(false);
+                            } else if (key === '⌫') {
+                              setCalcExpr((s) => (s.length > 1 ? s.slice(0, -1) : '0'));
+                            } else if (key === '%') {
+                              setCalcExpr((s) => fmt((parseFloat(s) || 0) / 100));
+                              setCalcReset(true);
+                            } else if (['+', '-', '×', '÷'].includes(key)) {
+                              const cur = parseFloat(calcExpr) || 0;
+                              const next = calcPrev !== null && calcOp && !calcReset ? run(calcPrev, cur, calcOp) : cur;
+                              setCalcPrev(next); setCalcOp(key); setCalcExpr(fmt(next)); setCalcReset(true);
+                            } else if (key === '=') {
+                              if (calcPrev !== null && calcOp) {
+                                const res = run(calcPrev, parseFloat(calcExpr) || 0, calcOp);
+                                setCalcExpr(fmt(res)); setCalcPrev(null); setCalcOp(''); setCalcReset(true);
+                              }
+                            } else if (key === '.') {
+                              if (calcReset) { setCalcExpr('0.'); setCalcReset(false); }
+                              else if (!calcExpr.includes('.')) setCalcExpr(`${calcExpr}.`);
+                            } else {
+                              if (calcReset || calcExpr === '0') { setCalcExpr(key); setCalcReset(false); }
+                              else setCalcExpr(`${calcExpr}${key}`);
+                            }
+                          }}
+                          className={`h-10 rounded-xl text-sm font-bold transition-transform active:scale-95 ${
+                            key === '='
+                              ? 'bg-violet-500 text-white'
+                              : isOp
+                                ? 'bg-indigo-500 text-white'
+                                : isClr
+                                  ? 'bg-slate-200 text-rose-500 dark:bg-slate-800'
+                                  : 'bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white'
+                          }`}
+                        >
+                          {key}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}

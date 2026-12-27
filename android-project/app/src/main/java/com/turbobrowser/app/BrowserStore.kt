@@ -146,6 +146,10 @@ class BrowserStore(context: Context) {
         get() = prefs.getString("quick_notes_text", "") ?: ""
         set(value) = prefs.edit().putString("quick_notes_text", value).apply()
 
+    var uiVersionMigrated: Int
+        get() = prefs.getInt("ui_version_migrated", 0)
+        set(value) = prefs.edit().putInt("ui_version_migrated", value).apply()
+
     companion object {
         const val TEMPLATE_SIMPLE = "simple"
         const val TEMPLATE_CLEAN_GRID = "clean_grid"
@@ -174,6 +178,7 @@ class BrowserStore(context: Context) {
         const val APP_URI_TURBO_SAVER = "turboapp://turbo-saver"
         const val APP_URI_EXAM_STUDIO = "turboapp://exam-studio"
         const val APP_URI_TURBO_NOTES = "turboapp://quick-notes"
+        const val APP_URI_TURBO_CALC = "turboapp://calculator"
 
         fun isYtMusicUrl(url: String?): Boolean {
             if (url.isNullOrBlank()) return false
@@ -195,8 +200,13 @@ class BrowserStore(context: Context) {
             return url.trim().equals(APP_URI_TURBO_NOTES, ignoreCase = true)
         }
 
+        fun isTurboCalcUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            return url.trim().equals(APP_URI_TURBO_CALC, ignoreCase = true)
+        }
+
         fun isBuiltInAppUrl(url: String?): Boolean =
-            isYtMusicUrl(url) || isTurboSaverUrl(url) || isExamStudioUrl(url) || isTurboNotesUrl(url)
+            isYtMusicUrl(url) || isTurboSaverUrl(url) || isExamStudioUrl(url) || isTurboNotesUrl(url) || isTurboCalcUrl(url)
     }
 
     fun getLockedPackages(): MutableSet<String> {

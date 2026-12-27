@@ -129,6 +129,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHomeApps: LinearLayout
     private lateinit var btnHomeAppsIcon: ImageView
     private lateinit var btnHomeAppsLabel: TextView
+    private lateinit var btnHomeThemeToggle: ImageButton
     private lateinit var btnHomeSettings: ImageButton
     private lateinit var rootShellFrame: FrameLayout
     private lateinit var homeBrandTitle: TextView
@@ -235,6 +236,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         store = BrowserStore(this)
+        if (store.uiVersionMigrated < 3) {
+            store.homeTemplate = BrowserStore.TEMPLATE_SIMPLE
+            store.uiVersionMigrated = 3
+        }
 
         urlInput = findViewById(R.id.urlInput)
         urlInputContainer = findViewById(R.id.urlInputContainer)
@@ -266,6 +271,7 @@ class MainActivity : AppCompatActivity() {
         btnHomeApps = findViewById(R.id.btnHomeApps)
         btnHomeAppsIcon = findViewById(R.id.btnHomeAppsIcon)
         btnHomeAppsLabel = findViewById(R.id.btnHomeAppsLabel)
+        btnHomeThemeToggle = findViewById(R.id.btnHomeThemeToggle)
         btnHomeSettings = findViewById(R.id.btnHomeSettings)
         rootShellFrame = findViewById(R.id.rootShellFrame)
         homeBrandTitle = findViewById(R.id.homeBrandTitle)
@@ -538,6 +544,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (::btnHomeAppsIcon.isInitialized) btnHomeAppsIcon.setColorFilter(textPrimary)
         if (::btnHomeAppsLabel.isInitialized) btnHomeAppsLabel.setTextColor(textPrimary)
+        if (::btnHomeThemeToggle.isInitialized) btnHomeThemeToggle.setColorFilter(textSecondary)
         if (::btnHomeSettings.isInitialized) btnHomeSettings.setColorFilter(textSecondary)
         if (::settingsTitle.isInitialized) settingsTitle.setTextColor(textPrimary)
         if (::appsHubTitle.isInitialized) appsHubTitle.setTextColor(textPrimary)
@@ -1768,6 +1775,14 @@ class MainActivity : AppCompatActivity() {
         btnPageMenu.setOnClickListener { showPageMenu() }
         btnHomeEdit.setOnClickListener { toggleHomeEditMode() }
         btnHomeApps.setOnClickListener { openAppsHubOverlay() }
+        btnHomeThemeToggle.setOnClickListener {
+            store.darkMode = !store.darkMode
+            styleDockAndRecentsChrome()
+            applyWallpaperUi()
+            renderQuickSites()
+            syncUi()
+            Toast.makeText(this, "${if (store.darkMode) "Dark" else "Light"} mode enabled", Toast.LENGTH_SHORT).show()
+        }
         findViewById<ImageButton>(R.id.btnHomeSettings).setOnClickListener { showSettingsHubDialog() }
 
         urlInput.setOnEditorActionListener { _, actionId, event ->
@@ -1891,7 +1906,135 @@ class MainActivity : AppCompatActivity() {
             BrowserStore.isTurboSaverUrl(appUri) -> openTurboSaverApp()
             BrowserStore.isExamStudioUrl(appUri) -> openExamStudioApp()
             BrowserStore.isTurboNotesUrl(appUri) -> showQuickNotesDialog()
+            BrowserStore.isTurboCalcUrl(appUri) -> showQuickCalculatorDialog()
         }
+    }
+
+    private fun showQuickCalculatorDialog() {
+        val light = isLightUi()
+        val display = TextView(this).apply {
+            text = "0"
+            textSize = 30f
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.START
+            setTextColor(if (light) Color.parseColor("#0F172A") else Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(if (light) Color.parseColor("#F1F5F9") else Color.parseColor("#0F172A"))
+                setStroke(dp(1), if (light) Color.parseColor("#CBD5E1") else Color.parseColor("#334155"))
+            }
+        }
+        var current = "0"
+        var stored = 0.0
+        var pendingOp = ""
+        var resetNext = false
+
+        fun fmt(v: Double): String = if (v.isNaN() || v.isInfinite()) "Error"
+            else if (v == v.toLong().toDouble()) v.toLong().toString()
+            else String.format(java.util.Locale.US, "%.6f", v).trimEnd('0').trimEnd('.')
+
+        fun compute(a: Double, b: Double, op: String): Double = when (op) {
+            "+" -> a + b
+            "-" -> a - b
+            "×" -> a * b
+            "÷" -> if (b == 0.0) Double.NaN else a / b
+            else -> b
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+            addView(display, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(68)).apply { bottomMargin = dp(10) })
+        }
+
+        val keys = listOf(
+            listOf("C", "⌫", "÷", "×"),
+            listOf("7", "8", "9", "-"),
+            listOf("4", "5", "6", "+"),
+            listOf("1", "2", "3", "="),
+            listOf("0", ".", "%", "AC")
+        )
+        keys.forEach { rowKeys ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply { bottomMargin = dp(6) }
+            }
+            rowKeys.forEach { key ->
+                val isOp = key in listOf("÷", "×", "-", "+", "=")
+                val isClear = key in listOf("C", "AC", "⌫")
+                val btn = TextView(this).apply {
+                    text = key
+                    textSize = 17f
+                    gravity = Gravity.CENTER
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(
+                        when {
+                            isOp -> Color.WHITE
+                            isClear -> Color.parseColor("#EF4444")
+                            light -> Color.parseColor("#0F172A")
+                            else -> Color.WHITE
+                        }
+                    )
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12).toFloat()
+                        setColor(
+                            when {
+                                key == "=" -> Color.parseColor("#8B5CF6")
+                                isOp -> Color.parseColor("#6366F1")
+                                light -> Color.parseColor("#E2E8F0")
+                                else -> Color.parseColor("#1E293B")
+                            }
+                        )
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                        marginStart = dp(3); marginEnd = dp(3)
+                    }
+                    setOnClickListener {
+                        when (key) {
+                            "C", "AC" -> { current = "0"; stored = 0.0; pendingOp = ""; resetNext = false }
+                            "⌫" -> { current = if (current.length > 1) current.dropLast(1) else "0" }
+                            "%" -> { current = fmt((current.toDoubleOrNull() ?: 0.0) / 100.0); resetNext = true }
+                            "+", "-", "×", "÷" -> {
+                                val v = current.toDoubleOrNull() ?: 0.0
+                                stored = if (pendingOp.isNotEmpty() && !resetNext) compute(stored, v, pendingOp) else v
+                                pendingOp = key
+                                current = fmt(stored)
+                                resetNext = true
+                            }
+                            "=" -> {
+                                if (pendingOp.isNotEmpty()) {
+                                    val v = current.toDoubleOrNull() ?: 0.0
+                                    current = fmt(compute(stored, v, pendingOp))
+                                    pendingOp = ""
+                                    resetNext = true
+                                }
+                            }
+                            "." -> {
+                                if (resetNext) { current = "0."; resetNext = false }
+                                else if (!current.contains(".")) current += "."
+                            }
+                            else -> {
+                                current = if (resetNext || current == "0") { resetNext = false; key } else current + key
+                            }
+                        }
+                        display.text = current
+                    }
+                }
+                row.addView(btn)
+            }
+            container.addView(row)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Calculator")
+            .setView(container)
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun showQuickNotesDialog() {
@@ -2589,11 +2732,14 @@ class MainActivity : AppCompatActivity() {
             Triple("Exam Studio", BrowserStore.APP_URI_EXAM_STUDIO, "#10B981" to R.drawable.ic_exam_studio),
             Triple("YouTube", "https://www.youtube.com", null),
             Triple("Google", "https://www.google.com", null),
-            Triple("Notes", BrowserStore.APP_URI_TURBO_NOTES, "#F59E0B" to R.drawable.ic_turbo_notes)
+            Triple("Notes", BrowserStore.APP_URI_TURBO_NOTES, "#F59E0B" to R.drawable.ic_turbo_notes),
+            Triple("Calculator", BrowserStore.APP_URI_TURBO_CALC, "#8B5CF6" to R.drawable.ic_turbo_calc),
+            Triple("ChatGPT", "https://chatgpt.com", null),
+            Triple("Translate", "https://translate.google.com", null)
         )
 
-        // Balanced 3×2 grid: Row 1 (YT Music, Turbo Saver, Exam Studio) | Row 2 (YouTube, Google, Notes)
-        val rows = listOf(simpleItems.take(3), simpleItems.drop(3))
+        // Balanced 3×3 grid: 5 built-in Turbo apps + 4 core apps (zero Account 1/2/3/Other folders)
+        val rows = simpleItems.chunked(3)
         rows.forEachIndexed { rIdx, rowItems ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
