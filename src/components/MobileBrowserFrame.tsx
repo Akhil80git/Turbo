@@ -33,6 +33,7 @@ import {
   ShieldCheck,
   Smartphone,
   Star,
+  StickyNote,
   Sun,
   Trash2,
   UserPlus,
@@ -145,6 +146,7 @@ type OverlaySheet =
   | 'settings'
   | 'templates'
   | 'wallpapers'
+  | 'notes'
   | 'bookmarks'
   | 'history'
   | 'addSite'
@@ -205,6 +207,13 @@ export function MobileBrowserFrame({
   const [addressDraft, setAddressDraft] = useState('');
   const [isEditingAddress, setIsEditingAddress] = useState(false);
   const [sheet, setSheet] = useState<OverlaySheet>('none');
+  const [quickNoteDraft, setQuickNoteDraft] = useState<string>(() => {
+    try {
+      return localStorage.getItem('tb_quick_notes_text') || '';
+    } catch {
+      return '';
+    }
+  });
   const [extAppFilter, setExtAppFilter] = useState('');
   const [lockOverlayMode, setLockOverlayMode] = useState<PatternLockMode | null>(() =>
     appLockEnabled ? 'UNLOCK' : null
@@ -761,7 +770,7 @@ export function MobileBrowserFrame({
                       ))}
                     </div>
 
-                    <div className="mt-5 flex items-center justify-center gap-5">
+                    <div className="mt-5 grid grid-cols-3 justify-items-center gap-x-2">
                       {[
                         { name: 'YouTube', url: 'https://www.youtube.com', accent: '#FF0000' },
                         { name: 'Google', url: 'https://www.google.com', accent: '#4285F4' },
@@ -783,6 +792,18 @@ export function MobileBrowserFrame({
                           </span>
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        onClick={() => setSheet('notes')}
+                        className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
+                      >
+                        <div className="flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border border-white/25 bg-[#F59E0B] shadow-md transition-transform group-hover:-translate-y-0.5">
+                          <StickyNote className="h-7 w-7 text-white" />
+                        </div>
+                        <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
+                          Notes
+                        </span>
+                      </button>
                     </div>
                   </div>
                 ) : (
@@ -1831,6 +1852,68 @@ export function MobileBrowserFrame({
                   >
                     Default Solid Background
                   </button>
+                </div>
+              )}
+
+              {/* Built-in Quick Notes Sheet */}
+              {sheet === 'notes' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between px-1">
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      Quick Notes
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setSheet('none')}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <textarea
+                    value={quickNoteDraft}
+                    onChange={(e) => {
+                      setQuickNoteDraft(e.target.value);
+                      try {
+                        localStorage.setItem('tb_quick_notes_text', e.target.value);
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }}
+                    rows={8}
+                    placeholder="Write quick notes, links, or reminders..."
+                    className="w-full rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-[#0F172A] dark:text-slate-100"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickNoteDraft('');
+                        try {
+                          localStorage.removeItem('tb_quick_notes_text');
+                        } catch {
+                          // ignore storage errors
+                        }
+                      }}
+                      className="h-9 flex-1 rounded-xl border border-slate-200 bg-slate-100 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-[#1B2434] dark:text-slate-200"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          localStorage.setItem('tb_quick_notes_text', quickNoteDraft);
+                        } catch {
+                          // ignore storage errors
+                        }
+                        setSheet('none');
+                      }}
+                      className="h-9 flex-1 rounded-xl bg-amber-500 text-xs font-semibold text-white hover:bg-amber-600"
+                    >
+                      Save
+                    </button>
+                  </div>
                 </div>
               )}
 

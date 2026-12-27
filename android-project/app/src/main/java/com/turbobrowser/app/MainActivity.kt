@@ -1890,7 +1890,53 @@ class MainActivity : AppCompatActivity() {
             BrowserStore.isYtMusicUrl(appUri) -> openYouTubeMusicApp()
             BrowserStore.isTurboSaverUrl(appUri) -> openTurboSaverApp()
             BrowserStore.isExamStudioUrl(appUri) -> openExamStudioApp()
+            BrowserStore.isTurboNotesUrl(appUri) -> showQuickNotesDialog()
         }
+    }
+
+    private fun showQuickNotesDialog() {
+        val light = isLightUi()
+        val input = EditText(this).apply {
+            setText(store.quickNotesText)
+            hint = "Write quick notes, links, or reminders..."
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 7
+            maxLines = 14
+            textSize = 14.5f
+            setTextColor(if (light) Color.parseColor("#0F172A") else Color.parseColor("#F8FAFC"))
+            setHintTextColor(if (light) Color.parseColor("#64748B") else Color.parseColor("#94A3B8"))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(if (light) Color.parseColor("#F1F5F9") else Color.parseColor("#0F172A"))
+                setStroke(dp(1), if (light) Color.parseColor("#CBD5E1") else Color.parseColor("#334155"))
+            }
+        }
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(6))
+            addView(
+                input,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Quick Notes")
+            .setView(wrapper)
+            .setPositiveButton("Save") { _, _ ->
+                store.quickNotesText = input.text?.toString() ?: ""
+                Toast.makeText(this, "Note saved", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Clear") { _, _ ->
+                store.quickNotesText = ""
+                Toast.makeText(this, "Note cleared", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun openOrCreateAppTab(appUri: String, title: String) {
@@ -2542,10 +2588,11 @@ class MainActivity : AppCompatActivity() {
             Triple("Turbo Saver", BrowserStore.APP_URI_TURBO_SAVER, "#0EA5E9" to R.drawable.ic_turbo_saver),
             Triple("Exam Studio", BrowserStore.APP_URI_EXAM_STUDIO, "#10B981" to R.drawable.ic_exam_studio),
             Triple("YouTube", "https://www.youtube.com", null),
-            Triple("Google", "https://www.google.com", null)
+            Triple("Google", "https://www.google.com", null),
+            Triple("Notes", BrowserStore.APP_URI_TURBO_NOTES, "#F59E0B" to R.drawable.ic_turbo_notes)
         )
 
-        // Row 1: 3 built-in apps | Row 2: Real YouTube + Google centered cleanly
+        // Balanced 3×2 grid: Row 1 (YT Music, Turbo Saver, Exam Studio) | Row 2 (YouTube, Google, Notes)
         val rows = listOf(simpleItems.take(3), simpleItems.drop(3))
         rows.forEachIndexed { rIdx, rowItems ->
             val row = LinearLayout(this).apply {
