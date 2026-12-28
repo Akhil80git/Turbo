@@ -101,6 +101,13 @@ class MainActivity : AppCompatActivity() {
                 examStudioController.onImagePicked(uri, pendingExamImagePurpose)
             }
         }
+    private lateinit var instaStoryController: InstaStoryController
+    private val storyImagesPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            if (uris.isNotEmpty() && ::instaStoryController.isInitialized) {
+                instaStoryController.onImagesPicked(uris)
+            }
+        }
     private lateinit var pageProgress: ProgressBar
     private lateinit var webViewContainer: FrameLayout
     private lateinit var homeScreen: View
@@ -417,6 +424,21 @@ class MainActivity : AppCompatActivity() {
                 syncUi()
             }
         )
+        instaStoryController = InstaStoryController(
+            activity = this,
+            store = store,
+            overlayRoot = findViewById(R.id.instaStoryOverlay),
+            onPickImages = {
+                storyImagesPickerLauncher.launch("image/*")
+            },
+            onVisibilityChanged = {
+                val idx = tabManager.findBuiltInAppTabIndex(BrowserStore.APP_URI_INSTA_STORY)
+                if (idx in tabManager.tabs.indices && !instaStoryController.isOpen) {
+                    tabManager.tabs[idx].showingHome = true
+                }
+                syncUi()
+            }
+        )
         recentsLiveMode = store.recentsLiveMode
         cbRecentsLiveMode.isChecked = recentsLiveMode
 
@@ -487,6 +509,8 @@ class MainActivity : AppCompatActivity() {
                     // Minimized Turbo Saver cleanly
                 } else if (::examStudioController.isInitialized && examStudioController.handleBack()) {
                     // Minimized Exam Studio cleanly
+                } else if (::instaStoryController.isInitialized && instaStoryController.handleBack()) {
+                    // Minimized InstaStory cleanly
                 } else if (isAppsHubOpen) {
                     closeAppsHubOverlay()
                 } else if (isSettingsOpen) {
@@ -625,14 +649,14 @@ class MainActivity : AppCompatActivity() {
         bottomBar.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(28).toFloat()
-            setColor(if (light) Color.parseColor("#FFFFFF") else ContextCompat.getColor(this@MainActivity, R.color.tb_surface))
-            setStroke(dp(1), if (light) Color.parseColor("#240F172A") else ContextCompat.getColor(this@MainActivity, R.color.tb_border))
+            setColor(if (light) Color.parseColor("#F5FFFFFF") else Color.parseColor("#11131A"))
+            setStroke(dp(1), if (light) Color.parseColor("#1F09090B") else Color.parseColor("#24FFFFFF"))
         }
 
         urlInputContainer.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(20).toFloat()
-            setColor(if (light) Color.parseColor("#EEF2F7") else ContextCompat.getColor(this@MainActivity, R.color.tb_surface_elevated))
+            setColor(if (light) Color.parseColor("#F1F2F6") else Color.parseColor("#1B1E28"))
         }
 
         btnTabs.background = GradientDrawable().apply {
@@ -2050,6 +2074,7 @@ class MainActivity : AppCompatActivity() {
             BrowserStore.isYtMusicUrl(appUri) -> openYouTubeMusicApp()
             BrowserStore.isTurboSaverUrl(appUri) -> openTurboSaverApp()
             BrowserStore.isExamStudioUrl(appUri) -> openExamStudioApp()
+            BrowserStore.isInstaStoryUrl(appUri) -> openInstaStoryApp()
             BrowserStore.isP2pChatUrl(appUri) -> openP2pChatApp()
             BrowserStore.isTurboNotesUrl(appUri) -> showQuickNotesDialog()
             BrowserStore.isTurboCalcUrl(appUri) -> showQuickCalculatorDialog()
@@ -2263,6 +2288,12 @@ class MainActivity : AppCompatActivity() {
         examStudioController.openOverlay()
     }
 
+    private fun openInstaStoryApp() {
+        if (!::instaStoryController.isInitialized) return
+        openOrCreateAppTab(BrowserStore.APP_URI_INSTA_STORY, "InstaStory")
+        instaStoryController.openOverlay()
+    }
+
     private fun openP2pChatApp() {
         val existingIdx = tabManager.tabs.indexOfFirst { BrowserStore.isP2pChatUrl(it.url) }
         if (existingIdx >= 0) {
@@ -2379,8 +2410,9 @@ class MainActivity : AppCompatActivity() {
         val musicOpen = ::ytMusicController.isInitialized && ytMusicController.isOpen
         val saverOpen = ::turboSaverController.isInitialized && turboSaverController.isOpen
         val examOpen = ::examStudioController.isInitialized && examStudioController.isOpen
+        val storyOpen = ::instaStoryController.isInitialized && instaStoryController.isOpen
         val isP2pAppActive = showWeb && BrowserStore.isP2pChatUrl(active?.url)
-        val overlayCovering = isRecentsOpen || isSettingsOpen || isAppsHubOpen || musicOpen || saverOpen || examOpen
+        val overlayCovering = isRecentsOpen || isSettingsOpen || isAppsHubOpen || musicOpen || saverOpen || examOpen || storyOpen
         homeScreen.visibility = if (showWeb || overlayCovering) View.GONE else View.VISIBLE
         bottomDockOuter.visibility = if (overlayCovering || isP2pAppActive) View.GONE else View.VISIBLE
         webViewContainer.visibility = if (showWeb && !overlayCovering) View.VISIBLE else if (showWeb) View.INVISIBLE else View.GONE
@@ -2418,30 +2450,30 @@ class MainActivity : AppCompatActivity() {
         val dockBg = bottomBar.background as? GradientDrawable
         dockBg?.setColor(
             when {
-                active?.isIncognito == true && showWallpaper -> Color.parseColor("#992E1065")
+                active?.isIncognito == true && showWallpaper -> Color.parseColor("#B32E1065")
                 active?.isIncognito == true -> Color.parseColor("#2E1065")
-                light && showWallpaper -> Color.parseColor("#CCF8FAFC")
-                light -> Color.parseColor("#FFFFFF")
-                showWallpaper -> Color.parseColor("#7A0E1523")
-                else -> ContextCompat.getColor(this, R.color.tb_surface)
+                light && showWallpaper -> Color.parseColor("#D9FFFFFF")
+                light -> Color.parseColor("#F5FFFFFF")
+                showWallpaper -> Color.parseColor("#BA0D0F16")
+                else -> Color.parseColor("#11131A")
             }
         )
         dockBg?.setStroke(
             dp(1),
             when {
-                light && showWallpaper -> Color.parseColor("#2E0F172A")
-                light -> Color.parseColor("#1F0F172A")
-                showWallpaper -> Color.parseColor("#44FFFFFF")
-                else -> ContextCompat.getColor(this, R.color.tb_border)
+                light && showWallpaper -> Color.parseColor("#2209090B")
+                light -> Color.parseColor("#1F09090B")
+                showWallpaper -> Color.parseColor("#38FFFFFF")
+                else -> Color.parseColor("#24FFFFFF")
             }
         )
         val inputBg = urlInputContainer.background as? GradientDrawable
         inputBg?.setColor(
             when {
-                light && showWallpaper -> Color.parseColor("#B8E2E8F0")
-                light -> Color.parseColor("#EEF2F7")
-                showWallpaper -> Color.parseColor("#501E293B")
-                else -> ContextCompat.getColor(this, R.color.tb_surface_elevated)
+                light && showWallpaper -> Color.parseColor("#C8ECEEF2")
+                light -> Color.parseColor("#F1F2F6")
+                showWallpaper -> Color.parseColor("#5C1B1E28")
+                else -> Color.parseColor("#1B1E28")
             }
         )
         val incognitoDock = active?.isIncognito == true
@@ -2872,108 +2904,341 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Clean first-time Home Screen (NO account folders):
-     * Shows ONLY built-in apps (YT Music, Turbo Saver, Exam Studio) + real YouTube + Google.
+     * Next-Gen Ryft Bento Home Launcher:
+     * 1. Instant Command Search Bar trigger (focuses bottom omnibox)
+     * 2. Featured Bento Duo Row (YT Music + Media Saver)
+     * 3. Balanced 4-Column Quick Dock (InstaStory, Exam Studio, YouTube, Google, P2P Chat, Translate, Themes, Shield)
      */
     private fun renderSimpleHomeGrid(floatingNoCard: Boolean = false) {
         val light = isLightUi()
-        val labelColor = if (light) Color.parseColor("#1E293B") else Color.parseColor("#F1F5F9")
+        val accentHex = "#FF4D2A"
+        val accentColor = Color.parseColor(accentHex)
+        val labelColor = if (light) Color.parseColor("#18181B") else Color.parseColor("#F4F4F5")
+        val subColor = if (light) Color.parseColor("#52525B") else Color.parseColor("#A1A1AA")
 
-        val cardContainer = LinearLayout(this).apply {
+        val rootWrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(12), dp(if (floatingNoCard) 28 else 22), dp(12), dp(if (floatingNoCard) 24 else 20))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(8)
+            }
+        }
+
+        // 1. Instant Home Command Search Bar Trigger
+        val searchBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(14), 0)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(
+                    when {
+                        light && hasActiveWallpaper -> Color.parseColor("#CCF8FAFC")
+                        light -> Color.parseColor("#FFFFFF")
+                        hasActiveWallpaper -> Color.parseColor("#8A101218")
+                        else -> Color.parseColor("#12141B")
+                    }
+                )
+                setStroke(
+                    dp(1),
+                    if (light) Color.parseColor("#1A09090B") else Color.parseColor("#24FFFFFF")
+                )
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { bottomMargin = dp(12) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                urlInput.requestFocus()
+                urlInput.setSelection(urlInput.text?.length ?: 0)
+                val imm = getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.showSoftInput(urlInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+        val searchIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_nav_search)
+            setColorFilter(accentColor)
+            layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(10) }
+        }
+        val searchPlaceholder = TextView(this).apply {
+            text = "Search or enter URL…"
+            textSize = 13f
+            setTextColor(subColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val searchBadge = TextView(this).apply {
+            text = "GO"
+            textSize = 10f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(accentColor)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor("#22FF4D2A"))
+            }
+        }
+        searchBar.addView(searchIcon)
+        searchBar.addView(searchPlaceholder)
+        searchBar.addView(searchBadge)
+        rootWrap.addView(searchBar)
+
+        // 2. Featured Flagship Duo Cards (YT Music + Media Saver)
+        val duoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+        fun makeFeaturedCard(
+            title: String,
+            subtitle: String,
+            iconRes: Int,
+            startHex: String,
+            endHex: String,
+            iconChipBgHex: String?,
+            onClick: () -> Unit
+        ): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(13), dp(14), dp(13))
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(Color.parseColor(startHex), Color.parseColor(endHex))
+                ).apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(22).toFloat()
+                    setStroke(dp(1), Color.parseColor("#29FFFFFF"))
+                }
+                elevation = dp(6).toFloat()
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, dp(96), 1f)
+                setOnClickListener { onClick() }
+
+                val topLine = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        0,
+                        1f
+                    )
+                }
+                val iconWrap = FrameLayout(context).apply {
+                    if (iconChipBgHex != null) {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(11).toFloat()
+                            setColor(Color.parseColor(iconChipBgHex))
+                        }
+                        setPadding(dp(6), dp(6), dp(6), dp(6))
+                        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                    } else {
+                        layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+                    }
+                }
+                val iv = ImageView(context).apply {
+                    setImageResource(iconRes)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                iconWrap.addView(iv)
+                val arrow = TextView(context).apply {
+                    text = "›"
+                    textSize = 20f
+                    setTextColor(Color.parseColor("#99FFFFFF"))
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                topLine.addView(iconWrap)
+                topLine.addView(arrow)
+
+                val tvTitle = TextView(context).apply {
+                    text = title
+                    textSize = 14.5f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                }
+                val tvSub = TextView(context).apply {
+                    text = subtitle
+                    textSize = 10.5f
+                    setTextColor(Color.parseColor("#C8FFFFFF"))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                addView(topLine)
+                addView(tvTitle)
+                addView(tvSub)
+            }
+        }
+
+        val ytCard = makeFeaturedCard(
+            title = "YT Music",
+            subtitle = "Background audio",
+            iconRes = R.drawable.ic_youtube_music,
+            startHex = "#FF1744",
+            endHex = "#4A0514",
+            iconChipBgHex = null
+        ) { openBuiltInApp(BrowserStore.APP_URI_YT_MUSIC) }
+        (ytCard.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
+
+        val saverCard = makeFeaturedCard(
+            title = "Media Saver",
+            subtitle = "Ultra-fast downloads",
+            iconRes = R.drawable.ic_saver_download,
+            startHex = "#1B1E2A",
+            endHex = "#08090D",
+            iconChipBgHex = accentHex
+        ) { openBuiltInApp(BrowserStore.APP_URI_TURBO_SAVER) }
+        (saverCard.layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+
+        duoRow.addView(ytCard)
+        duoRow.addView(saverCard)
+        rootWrap.addView(duoRow)
+
+        // 3. Balanced 4-Column Quick Dock (2 clean rows × 4 icons = 8 balanced tiles, zero orphans!)
+        val gridCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(16), dp(10), dp(16))
             if (!floatingNoCard) {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(24).toFloat()
-                    setColor(uiCardFill())
-                    setStroke(dp(1), uiCardStroke())
+                    setColor(
+                        when {
+                            light && hasActiveWallpaper -> Color.parseColor("#CCF8FAFC")
+                            light -> Color.parseColor("#FFFFFF")
+                            hasActiveWallpaper -> Color.parseColor("#8A0D0F16")
+                            else -> Color.parseColor("#0F1118")
+                        }
+                    )
+                    setStroke(
+                        dp(1),
+                        if (light) Color.parseColor("#1809090B") else Color.parseColor("#1FFFFFFF")
+                    )
                 }
                 elevation = if (light) dp(2).toFloat() else dp(4).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10); bottomMargin = dp(8) }
+            )
         }
 
-        val simpleItems = listOf(
-            Triple("YT Music", BrowserStore.APP_URI_YT_MUSIC, "#FF0033" to R.drawable.ic_youtube_music),
-            Triple("Turbo Saver", BrowserStore.APP_URI_TURBO_SAVER, "#0EA5E9" to R.drawable.ic_turbo_saver),
-            Triple("Exam Studio", BrowserStore.APP_URI_EXAM_STUDIO, "#10B981" to R.drawable.ic_exam_studio),
-            Triple("P2P Chat", BrowserStore.APP_URI_P2P_CHAT, "#6366F1" to R.drawable.ic_p2p_chat),
-            Triple("YouTube", "https://www.youtube.com", null),
-            Triple("Google", "https://www.google.com", null),
-            Triple("Translate", "https://translate.google.com", null)
+        data class DockTile(
+            val label: String,
+            val uri: String?,
+            val startHex: String,
+            val endHex: String,
+            val iconRes: Int?,
+            val iconTint: Int? = null,
+            val activeStroke: Boolean = false,
+            val onClick: () -> Unit
         )
 
-        // Clean default grid: 4 built-in Turbo apps + YouTube, Google & Translate (no Notes/Calculator/ChatGPT)
-        val rows = simpleItems.chunked(3)
-        rows.forEachIndexed { rIdx, rowItems ->
+        val shieldOn = store.adBlockEnabled
+        val tiles = listOf(
+            DockTile("InstaStory", BrowserStore.APP_URI_INSTA_STORY, "#FF4D2A", "#E11D48", R.drawable.ic_instastory, null, false) {
+                openBuiltInApp(BrowserStore.APP_URI_INSTA_STORY)
+            },
+            DockTile("Exam", BrowserStore.APP_URI_EXAM_STUDIO, "#10B981", "#0D9488", R.drawable.ic_exam_studio, null, false) {
+                openBuiltInApp(BrowserStore.APP_URI_EXAM_STUDIO)
+            },
+            DockTile("YouTube", "https://www.youtube.com", "#FF0000", "#991B1B", null, null, false) {
+                navigateSite(QuickSite("simple-yt", "YouTube", "https://www.youtube.com", "default", "", ""))
+            },
+            DockTile("Google", "https://www.google.com", "#3B82F6", "#1D4ED8", null, null, false) {
+                navigateSite(QuickSite("simple-google", "Google", "https://www.google.com", "default", "", ""))
+            },
+            DockTile("P2P Chat", BrowserStore.APP_URI_P2P_CHAT, "#6366F1", "#7C3AED", R.drawable.ic_p2p_chat, null, false) {
+                openBuiltInApp(BrowserStore.APP_URI_P2P_CHAT)
+            },
+            DockTile("Translate", "https://translate.google.com", "#2563EB", "#1E40AF", null, null, false) {
+                navigateSite(QuickSite("simple-tr", "Translate", "https://translate.google.com", "default", "", ""))
+            },
+            DockTile(
+                "Themes", null,
+                if (light) "#EEF0F4" else "#1E212D",
+                if (light) "#E4E7EE" else "#14161F",
+                R.drawable.ic_nav_theme,
+                if (light) Color.parseColor("#18181B") else Color.parseColor("#F4F4F5"),
+                false
+            ) { showWallpaperPickerDialog() },
+            DockTile(
+                if (shieldOn) "Shield ON" else "Shield", null,
+                if (shieldOn) "#33FF4D2A" else if (light) "#EEF0F4" else "#1E212D",
+                if (shieldOn) "#22E11D48" else if (light) "#E4E7EE" else "#14161F",
+                R.drawable.ic_nav_settings,
+                if (shieldOn) accentColor else if (light) Color.parseColor("#52525B") else Color.parseColor("#A1A1AA"),
+                shieldOn
+            ) {
+                store.adBlockEnabled = !store.adBlockEnabled
+                Toast.makeText(
+                    this,
+                    "Ad Shield ${if (store.adBlockEnabled) "ON" else "OFF"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                renderQuickSites()
+            }
+        )
+
+        tiles.chunked(4).forEachIndexed { rIdx, rowItems ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { if (rIdx > 0) topMargin = dp(18) }
+                ).apply { if (rIdx > 0) topMargin = dp(16) }
             }
 
-            rowItems.forEach { (title, uri, builtInMeta) ->
+            rowItems.forEach { tile ->
                 val cell = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
                     isClickable = true
                     isFocusable = true
-                    setPadding(dp(8), dp(6), dp(8), dp(6))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(16).toFloat()
-                        setColor(Color.TRANSPARENT)
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        marginStart = dp(4)
-                        marginEnd = dp(4)
-                    }
-                    setOnClickListener {
-                        if (builtInMeta != null) {
-                            openBuiltInApp(uri)
-                        } else {
-                            navigateSite(
-                                QuickSite(
-                                    id = "simple-$title",
-                                    name = title,
-                                    url = uri,
-                                    profileId = "default",
-                                    profileLabel = "",
-                                    groupId = ""
-                                )
-                            )
-                        }
-                    }
+                    setPadding(dp(2), dp(2), dp(2), dp(2))
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener { tile.onClick() }
                 }
 
                 val iconFrame = FrameLayout(this).apply {
                     clipToOutline = true
-                    background = GradientDrawable().apply {
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.TL_BR,
+                        intArrayOf(Color.parseColor(tile.startHex), Color.parseColor(tile.endHex))
+                    ).apply {
                         shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(18).toFloat()
-                        setColor(
-                            if (builtInMeta != null) Color.parseColor(builtInMeta.first)
-                            else FaviconLoader.brandColorFor(uri)
-                        )
+                        cornerRadius = dp(16).toFloat()
                         setStroke(
                             dp(1),
-                            if (light) Color.parseColor("#1F0F172A") else Color.parseColor("#38FFFFFF")
+                            when {
+                                tile.activeStroke -> Color.parseColor("#88FF4D2A")
+                                light -> Color.parseColor("#1809090B")
+                                else -> Color.parseColor("#2BFFFFFF")
+                            }
                         )
                     }
-                    elevation = dp(3).toFloat()
-                    layoutParams = LinearLayout.LayoutParams(dp(60), dp(60))
+                    elevation = dp(2).toFloat()
+                    layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
                 }
 
                 val letterFallback = TextView(this).apply {
-                    text = title.firstOrNull()?.uppercase() ?: "A"
-                    textSize = 22f
+                    text = tile.label.firstOrNull()?.uppercase() ?: "R"
+                    textSize = 19f
                     gravity = Gravity.CENTER
                     setTextColor(Color.WHITE)
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -2985,12 +3250,8 @@ class MainActivity : AppCompatActivity() {
 
                 val iconView = ImageView(this).apply {
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    setPadding(
-                        if (builtInMeta != null) dp(6) else dp(11),
-                        if (builtInMeta != null) dp(6) else dp(11),
-                        if (builtInMeta != null) dp(6) else dp(11),
-                        if (builtInMeta != null) dp(6) else dp(11)
-                    )
+                    val p = if (tile.iconTint != null) dp(14) else if (tile.iconRes != null) dp(10) else dp(10)
+                    setPadding(p, p, p, p)
                     visibility = View.GONE
                     layoutParams = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -3001,19 +3262,20 @@ class MainActivity : AppCompatActivity() {
                 iconFrame.addView(letterFallback)
                 iconFrame.addView(iconView)
 
-                if (builtInMeta != null) {
+                if (tile.iconRes != null) {
                     letterFallback.visibility = View.GONE
-                    iconView.setImageResource(builtInMeta.second)
+                    iconView.setImageResource(tile.iconRes)
+                    if (tile.iconTint != null) iconView.setColorFilter(tile.iconTint)
                     iconView.visibility = View.VISIBLE
-                } else {
-                    FaviconLoader.loadInto(uri, iconView) {
+                } else if (tile.uri != null) {
+                    FaviconLoader.loadInto(tile.uri, iconView) {
                         iconFrame.background = GradientDrawable().apply {
                             shape = GradientDrawable.RECTANGLE
-                            cornerRadius = dp(18).toFloat()
+                            cornerRadius = dp(16).toFloat()
                             setColor(Color.WHITE)
                             setStroke(
                                 dp(1),
-                                if (light) Color.parseColor("#240F172A") else Color.parseColor("#38FFFFFF")
+                                if (light) Color.parseColor("#1E09090B") else Color.parseColor("#33FFFFFF")
                             )
                         }
                         letterFallback.visibility = View.GONE
@@ -3021,29 +3283,30 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                val label = TextView(this).apply {
-                    text = title
-                    textSize = 12f
+                val labelTv = TextView(this).apply {
+                    text = tile.label
+                    textSize = 11f
                     gravity = Gravity.CENTER
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
-                    setTextColor(labelColor)
+                    setTextColor(if (tile.activeStroke) accentColor else labelColor)
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(7) }
+                    ).apply { topMargin = dp(6) }
                 }
 
                 cell.addView(iconFrame)
-                cell.addView(label)
+                cell.addView(labelTv)
                 row.addView(cell)
             }
 
-            cardContainer.addView(row)
+            gridCard.addView(row)
         }
 
-        quickSitesContainer.addView(cardContainer)
+        rootWrap.addView(gridCard)
+        quickSitesContainer.addView(rootWrap)
     }
 
     private fun toggleHomeEditMode() {
@@ -4380,6 +4643,9 @@ class MainActivity : AppCompatActivity() {
         if (::examStudioController.isInitialized) {
             examStudioController.refreshTheme()
         }
+        if (::instaStoryController.isInitialized) {
+            instaStoryController.refreshTheme()
+        }
         if (isSettingsOpen) {
             renderSettingsOverlayItems()
         }
@@ -4780,13 +5046,15 @@ class MainActivity : AppCompatActivity() {
             val isYtMusicTab = BrowserStore.isYtMusicUrl(tab.url)
             val isSaverTab = BrowserStore.isTurboSaverUrl(tab.url)
             val isExamTab = BrowserStore.isExamStudioUrl(tab.url)
+            val isStoryTab = BrowserStore.isInstaStoryUrl(tab.url)
             val isP2pChatTab = BrowserStore.isP2pChatUrl(tab.url)
-            val isBuiltInTab = isYtMusicTab || isSaverTab || isExamTab || isP2pChatTab
+            val isBuiltInTab = isYtMusicTab || isSaverTab || isExamTab || isStoryTab || isP2pChatTab
             val hasSite = tab.url.isNotBlank() && tab.url != "about:blank"
             val host = when {
                 isYtMusicTab -> "Built-in Ad-Free Audio"
                 isSaverTab -> "HD Video · Reel · Audio Saver"
                 isExamTab -> "Govt Exam Photo & Signature"
+                isStoryTab -> "9:16 Drag & Drop Story Maker"
                 isP2pChatTab -> "Private Real-Time Chat"
                 hasSite -> FaviconLoader.hostOf(tab.url).ifBlank { tab.url }
                 else -> "Speed Dial Home"
@@ -4796,6 +5064,7 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> Color.parseColor("#FF0033")
                 isSaverTab -> Color.parseColor("#0EA5E9")
                 isExamTab -> Color.parseColor("#10B981")
+                isStoryTab -> Color.parseColor("#FF4D2A")
                 isP2pChatTab -> Color.parseColor("#6366F1")
                 tab.isIncognito -> ContextCompat.getColor(this@MainActivity, R.color.tb_incognito)
                 isSeparateProfile -> profileColorFor(tab.profileId)
@@ -4808,8 +5077,9 @@ class MainActivity : AppCompatActivity() {
 
             val safeTitle = when {
                 isYtMusicTab -> currentMusicTrack?.title ?: "YouTube Music"
-                isSaverTab -> "Turbo Saver"
+                isSaverTab -> "Media Saver"
                 isExamTab -> "Exam Studio"
+                isStoryTab -> "InstaStory"
                 isP2pChatTab -> "P2P Chat"
                 tab.title == "about:blank" || tab.title.isBlank() -> if (hasSite) host else if (tab.isIncognito) "Private Tab" else "Home"
                 else -> tab.title
@@ -4824,10 +5094,11 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> "♫"
                 isSaverTab -> "↓"
                 isExamTab -> "E"
+                isStoryTab -> "S"
                 isP2pChatTab -> "C"
                 tab.isIncognito -> "P"
                 isSeparateProfile && tab.profileLabel.isNotBlank() -> tab.profileLabel.take(2).uppercase()
-                else -> safeTitle.trim().firstOrNull()?.uppercase() ?: "T"
+                else -> safeTitle.trim().firstOrNull()?.uppercase() ?: "R"
             }
             holder.iconBadgeText.visibility = View.VISIBLE
             holder.iconBadgeImg.setImageDrawable(null)
@@ -4838,6 +5109,7 @@ class MainActivity : AppCompatActivity() {
                 val appIcon = when {
                     isYtMusicTab -> R.drawable.ic_youtube_music
                     isSaverTab -> R.drawable.ic_turbo_saver
+                    isStoryTab -> R.drawable.ic_instastory
                     isP2pChatTab -> R.drawable.ic_p2p_chat
                     else -> R.drawable.ic_exam_studio
                 }
@@ -4882,8 +5154,9 @@ class MainActivity : AppCompatActivity() {
 
             holder.titleView.text = when {
                 isYtMusicTab -> if (currentMusicPlaying) "♫ YouTube Music · Playing" else "YouTube Music"
-                isSaverTab -> "Turbo Saver"
+                isSaverTab -> "Media Saver"
                 isExamTab -> "Exam Studio"
+                isStoryTab -> "InstaStory"
                 tab.isIncognito -> "Private · $safeTitle"
                 isSeparateProfile && tab.profileLabel.isNotBlank() -> "${tab.profileLabel} · $safeTitle"
                 else -> safeTitle
@@ -4895,11 +5168,12 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> Color.parseColor("#FF2E5B")
                 isSaverTab -> Color.parseColor("#38BDF8")
                 isExamTab -> Color.parseColor("#34D399")
+                isStoryTab -> Color.parseColor("#FF4D2A")
                 isActive && isSeparateProfile -> profileColorFor(tab.profileId)
                 isActive -> ContextCompat.getColor(this@MainActivity, R.color.tb_accent)
                 isSeparateProfile -> profileColorFor(tab.profileId)
                 isGlassCard -> Color.parseColor("#66FFFFFF")
-                else -> Color.parseColor("#334155")
+                else -> Color.parseColor("#2BFFFFFF")
             }
 
             holder.previewFrame.background = GradientDrawable().apply {
@@ -4910,7 +5184,8 @@ class MainActivity : AppCompatActivity() {
                         isYtMusicTab -> Color.parseColor("#992A0812")
                         isSaverTab -> Color.parseColor("#99082032")
                         isExamTab -> Color.parseColor("#9906241B")
-                        isGlassCard -> Color.parseColor("#440F172A")
+                        isStoryTab -> Color.parseColor("#992B0F0A")
+                        isGlassCard -> Color.parseColor("#44090B10")
                         else -> ContextCompat.getColor(this@MainActivity, R.color.tb_surface)
                     }
                 )
@@ -4949,6 +5224,7 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> "Spotify-Style Ad-Free Music · Tap to open"
                 isSaverTab -> "Save Reels, YouTube, X, Audio & Images · Tap to open"
                 isExamTab -> "SSC · UPSC · RRB · IBPS Photo & Signature · Tap to open"
+                isStoryTab -> "Drag & Drop Story Layouts · Save 1080×1920 HD"
                 tab.showingHome && hasSite -> "$host · Tap to resume"
                 else -> host
             }
@@ -5191,14 +5467,16 @@ class MainActivity : AppCompatActivity() {
             val isYtMusicTab = BrowserStore.isYtMusicUrl(tab.url)
             val isSaverTab = BrowserStore.isTurboSaverUrl(tab.url)
             val isExamTab = BrowserStore.isExamStudioUrl(tab.url)
+            val isStoryTab = BrowserStore.isInstaStoryUrl(tab.url)
             val isP2pChatTab = BrowserStore.isP2pChatUrl(tab.url)
-            val isBuiltInTab = isYtMusicTab || isSaverTab || isExamTab || isP2pChatTab
+            val isBuiltInTab = isYtMusicTab || isSaverTab || isExamTab || isStoryTab || isP2pChatTab
             val hasSite = tab.url.isNotBlank() && tab.url != "about:blank"
             val isSeparateProfile = !tab.isIncognito && !isBuiltInTab && safeProfileName(tab.profileId) != "default"
             val accentColor = when {
                 isYtMusicTab -> Color.parseColor("#FF2E5B")
                 isSaverTab -> Color.parseColor("#38BDF8")
                 isExamTab -> Color.parseColor("#34D399")
+                isStoryTab -> Color.parseColor("#FF4D2A")
                 isP2pChatTab -> Color.parseColor("#818CF8")
                 tab.isIncognito -> ContextCompat.getColor(this@MainActivity, R.color.tb_incognito)
                 isSeparateProfile -> profileColorFor(tab.profileId)
@@ -5208,10 +5486,11 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> Color.parseColor("#FF0033")
                 isSaverTab -> Color.parseColor("#0EA5E9")
                 isExamTab -> Color.parseColor("#10B981")
+                isStoryTab -> Color.parseColor("#FF4D2A")
                 isP2pChatTab -> Color.parseColor("#6366F1")
                 tab.isIncognito -> ContextCompat.getColor(this@MainActivity, R.color.tb_incognito)
                 hasSite -> FaviconLoader.brandColorFor(tab.url)
-                else -> Color.parseColor("#1E293B")
+                else -> Color.parseColor("#181B24")
             }
 
             holder.card.background = GradientDrawable().apply {

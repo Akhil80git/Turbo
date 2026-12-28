@@ -177,6 +177,7 @@ class BrowserStore(context: Context) {
         const val APP_URI_YT_MUSIC = "turboapp://youtube-music"
         const val APP_URI_TURBO_SAVER = "turboapp://turbo-saver"
         const val APP_URI_EXAM_STUDIO = "turboapp://exam-studio"
+        const val APP_URI_INSTA_STORY = "turboapp://insta-story"
         const val APP_URI_P2P_CHAT = "turboapp://p2p-chat"
         const val URL_P2P_CHAT = "https://p2pchat-lake.vercel.app/"
         const val APP_URI_TURBO_NOTES = "turboapp://quick-notes"
@@ -197,6 +198,11 @@ class BrowserStore(context: Context) {
             return url.trim().equals(APP_URI_EXAM_STUDIO, ignoreCase = true)
         }
 
+        fun isInstaStoryUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            return url.trim().equals(APP_URI_INSTA_STORY, ignoreCase = true)
+        }
+
         fun isP2pChatUrl(url: String?): Boolean {
             if (url.isNullOrBlank()) return false
             val u = url.trim().lowercase()
@@ -214,7 +220,7 @@ class BrowserStore(context: Context) {
         }
 
         fun isBuiltInAppUrl(url: String?): Boolean =
-            isYtMusicUrl(url) || isTurboSaverUrl(url) || isExamStudioUrl(url) || isTurboNotesUrl(url) || isTurboCalcUrl(url)
+            isYtMusicUrl(url) || isTurboSaverUrl(url) || isExamStudioUrl(url) || isInstaStoryUrl(url) || isTurboNotesUrl(url) || isTurboCalcUrl(url)
     }
 
     fun getLockedPackages(): MutableSet<String> {

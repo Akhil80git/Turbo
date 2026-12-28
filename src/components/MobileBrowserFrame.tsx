@@ -61,6 +61,7 @@ import {
 } from '../lib/browserUtils';
 import { SiteIcon } from './SiteIcon';
 import { PatternLockModal, type PatternLockMode } from './PatternLockModal';
+import { InstaStoryOverlay } from './InstaStoryOverlay';
 
 const LOGO_SRC = '/src/assets/images/ryft_logo_mark_1798455940894.jpg';
 
@@ -210,6 +211,7 @@ export function MobileBrowserFrame({
   const [addressDraft, setAddressDraft] = useState('');
   const [isEditingAddress, setIsEditingAddress] = useState(false);
   const [sheet, setSheet] = useState<OverlaySheet>('none');
+  const [storyOpen, setStoryOpen] = useState(false);
   const [quickNoteDraft, setQuickNoteDraft] = useState<string>(() => {
     try {
       return localStorage.getItem('tb_quick_notes_text') || '';
@@ -823,6 +825,16 @@ export function MobileBrowserFrame({
                       <div className="grid grid-cols-4 gap-x-2 gap-y-4">
                         {[
                           {
+                            id: 'instastory',
+                            label: 'InstaStory',
+                            onClick: () => setStoryOpen(true),
+                            node: (
+                              <div className="flex h-[50px] w-[50px] items-center justify-center rounded-[16px] bg-gradient-to-br from-[#FF4D2A] to-rose-600 text-white shadow-md shadow-rose-950/35">
+                                <LayoutGrid className="h-5 w-5" />
+                              </div>
+                            ),
+                          },
+                          {
                             id: 'exam',
                             label: 'Exam',
                             onClick: () => onNavigate('https://www.google.com'),
@@ -909,16 +921,6 @@ export function MobileBrowserFrame({
                                 }
                               >
                                 <ShieldCheck className="h-5 w-5" />
-                              </div>
-                            ),
-                          },
-                          {
-                            id: 'tabs',
-                            label: `${tabs.length} Tabs`,
-                            onClick: () => setSheet('tabs'),
-                            node: (
-                              <div className="flex h-[50px] w-[50px] items-center justify-center rounded-[16px] border border-zinc-900/10 bg-zinc-100 text-zinc-800 shadow-sm dark:border-white/12 dark:bg-white/[0.08] dark:text-zinc-100">
-                                <LayoutGrid className="h-5 w-5" />
                               </div>
                             ),
                           },
@@ -2956,6 +2958,13 @@ export function MobileBrowserFrame({
                   }
                 : undefined
             }
+          />
+        )}
+
+        {storyOpen && (
+          <InstaStoryOverlay
+            accentColor={config.accentColor}
+            onClose={() => setStoryOpen(false)}
           />
         )}
 

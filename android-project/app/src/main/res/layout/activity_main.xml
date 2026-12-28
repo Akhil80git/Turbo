@@ -180,46 +180,49 @@
                         android:paddingEnd="14dp"
                         android:paddingBottom="24dp">
 
-                        <!-- Compact Centered Brand Hero -->
+                        <!-- Ryft Next-Gen Centered Brand Hero -->
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:gravity="center"
-                            android:orientation="vertical">
+                            android:orientation="vertical"
+                            android:paddingTop="8dp">
 
                             <ImageView
-                                android:layout_width="48dp"
-                                android:layout_height="48dp"
+                                android:layout_width="58dp"
+                                android:layout_height="58dp"
                                 android:contentDescription="@string/app_name"
+                                android:elevation="6dp"
                                 android:src="@drawable/ic_launcher_turbo" />
 
                             <TextView
                                 android:id="@+id/homeBrandTitle"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="8dp"
-                                android:letterSpacing="-0.02"
+                                android:layout_marginTop="10dp"
+                                android:letterSpacing="-0.04"
                                 android:text="@string/app_name"
                                 android:textColor="@color/tb_text_primary"
-                                android:textSize="22sp"
+                                android:textSize="29sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/homeBrandSubtitle"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="v3.5 · Fast · Private · Ad-Free"
+                                android:layout_marginTop="3dp"
+                                android:letterSpacing="0.02"
+                                android:text="Superfast · Private · Ad-Free"
                                 android:textColor="@color/tb_text_secondary"
                                 android:textSize="11.5sp" />
                         </LinearLayout>
 
-                        <!-- Folder-Tab Horizontal Scrollable Account Rows -->
+                        <!-- Next-Gen Ryft Bento Launcher / Account Rows -->
                         <LinearLayout
                             android:id="@+id/quickSitesContainer"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="18dp"
+                            android:layout_marginTop="16dp"
                             android:orientation="vertical" />
 
                         <!-- Clean Recent / Bookmarks Section (Auto-hidden when empty) -->
@@ -254,11 +257,11 @@
                             android:id="@+id/homeGestureTip"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="22dp"
+                            android:layout_marginTop="18dp"
                             android:gravity="center"
-                            android:text="Tap any app to open · Hold bottom bar 0.25s for tabs"
-                            android:textColor="#64748B"
-                            android:textSize="11sp" />
+                            android:text="Hold bottom bar 0.25s for tabs · Swipe card up to close"
+                            android:textColor="#71717A"
+                            android:textSize="10.5sp" />
                     </LinearLayout>
                 </FrameLayout>
             </ScrollView>
@@ -694,6 +697,17 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#F5070A10"
+        android:clickable="true"
+        android:elevation="28dp"
+        android:focusable="true"
+        android:visibility="gone" />
+
+    <!-- Full-Screen Built-in InstaStory (9:16 Drag & Drop Story Maker) Overlay -->
+    <FrameLayout
+        android:id="@+id/instaStoryOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#050507"
         android:clickable="true"
         android:elevation="28dp"
         android:focusable="true"

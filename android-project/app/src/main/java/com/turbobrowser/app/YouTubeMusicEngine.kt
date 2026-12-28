@@ -68,6 +68,16 @@ object TurboAppCatalog {
             accentHex = "#10B981"
         ),
         TurboBuiltInApp(
+            id = "app-insta-story",
+            name = "InstaStory",
+            shortName = "InstaStory",
+            subtitle = "Drag & drop 9:16 story layouts · Exports 1080×1920 HD",
+            appUri = BrowserStore.APP_URI_INSTA_STORY,
+            iconRes = R.drawable.ic_instastory,
+            badgeText = "STORY HD",
+            accentHex = "#FF4D2A"
+        ),
+        TurboBuiltInApp(
             id = "app-p2p-chat",
             name = "P2P Chat",
             shortName = "P2P Chat",
