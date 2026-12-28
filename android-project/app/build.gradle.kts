@@ -11,8 +11,8 @@ android {
         applicationId = "com.ryft.browser"
         minSdk = 24
         targetSdk = 34
-        versionCode = 41
-        versionName = "4.1.0"
+        versionCode = 42
+        versionName = "4.2.0"
 
         ndk {
             abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))

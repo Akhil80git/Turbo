@@ -104,16 +104,19 @@ export function generateAndroidProjectFiles(
 
   const workflowYaml = workflowRaw
     .replaceAll('Build Ryft APK', `Build ${appName} APK`)
-    .replaceAll('Upload Ryft v4.1 APK', `Upload ${appName} v4.1 APK`)
-    .replaceAll('Ryft-v4.1-apk', `${safeSlug}-v4.1-apk`)
-    .replaceAll('Ryft-v4.1-NEW.apk', `${safeSlug}-v4.1-NEW.apk`)
-    .replaceAll('Upload Ryft v4.0 APK', `Upload ${appName} v4.1 APK`)
-    .replaceAll('Ryft-v4.0-apk', `${safeSlug}-v4.1-apk`)
-    .replaceAll('Ryft-v4.0-NEW.apk', `${safeSlug}-v4.1-NEW.apk`)
+    .replaceAll('Upload Ryft v4.2 APK', `Upload ${appName} v4.2 APK`)
+    .replaceAll('Ryft-v4.2-apk', `${safeSlug}-v4.2-apk`)
+    .replaceAll('Ryft-v4.2-NEW.apk', `${safeSlug}-v4.2-NEW.apk`)
+    .replaceAll('Upload Ryft v4.1 APK', `Upload ${appName} v4.2 APK`)
+    .replaceAll('Ryft-v4.1-apk', `${safeSlug}-v4.2-apk`)
+    .replaceAll('Ryft-v4.1-NEW.apk', `${safeSlug}-v4.2-NEW.apk`)
+    .replaceAll('Upload Ryft v4.0 APK', `Upload ${appName} v4.2 APK`)
+    .replaceAll('Ryft-v4.0-apk', `${safeSlug}-v4.2-apk`)
+    .replaceAll('Ryft-v4.0-NEW.apk', `${safeSlug}-v4.2-NEW.apk`)
     .replaceAll('Build TurboBrowser APK', `Build ${appName} APK`)
     .replaceAll('Upload TurboBrowser APK', `Upload ${appName} APK`)
-    .replaceAll('TurboBrowser-v3.5-apk', `${safeSlug}-v4.1-apk`)
-    .replaceAll('TurboBrowser-v3.5-NEW.apk', `${safeSlug}-v4.1-NEW.apk`);
+    .replaceAll('TurboBrowser-v3.5-apk', `${safeSlug}-v4.2-apk`)
+    .replaceAll('TurboBrowser-v3.5-NEW.apk', `${safeSlug}-v4.2-NEW.apk`);
 
   const kotlinFiles: GeneratedFile[] = Object.entries(kotlinModules)
     .sort(([a], [b]) => {

@@ -301,7 +301,7 @@ class InstaStoryController(
         if (vids.isNotEmpty()) {
             val owner = vids.find { it.id == activeAudioVideoId } ?: vids.first()
             val avail = max(1000L, max(1000L, owner.durationMs) - owner.trimStartMs)
-            val len = if (owner.trimLengthMs > 0L) owner.trimLengthMs else 30_000L
+            val len = if (owner.trimLengthMs > 0L) owner.trimLengthMs else min(90_000L, avail)
             return min(len, avail)
         }
         return 0L
@@ -556,10 +556,15 @@ class InstaStoryController(
                 val l = StoryLayer(kind = LayerKind.MUSIC_STICKER, text = musicTitle.ifBlank { "Local Music" }, cx = 0.5f, cy = 0.16f, widthFrac = 0.68f)
                 layers.add(l)
                 attachLayerView(l)
+                l.view?.bringToFront()
                 bringChromeAboveLayers()
             } else {
                 existing.text = musicTitle.ifBlank { "Local Music" }
                 updateTextLayerVisual(existing)
+                layers.remove(existing)
+                layers.add(existing)
+                existing.view?.bringToFront()
+                bringChromeAboveLayers()
             }
         } else if (existing != null) {
             removeLayer(existing, saveUndo = false)
@@ -2089,7 +2094,7 @@ class InstaStoryController(
         }
 
         // Video Export (MP4 via built-in MediaCodec + MediaMuxer)
-        val exportDurMs = computeExportDurationMs().coerceIn(2000L, 90_000L)
+        val exportDurMs = computeExportDurationMs().coerceIn(1000L, 90_000L)
         val audioUri = if (hasMusic()) musicUri else snapshot.firstOrNull { it.kind == LayerKind.VIDEO && it.id == activeAudioVideoId }?.uri
         val audioStartMs = if (hasMusic()) musicStartMs.toLong() else (snapshot.firstOrNull { it.kind == LayerKind.VIDEO && it.id == activeAudioVideoId }?.trimStartMs ?: 0L)
         btnDownload.text = "0%"
@@ -2101,7 +2106,7 @@ class InstaStoryController(
                 val hasAudioTrack = exportStoryMp4(tempFile, snapshot, theme, exportDurMs, audioUri, audioStartMs) { pct ->
                     activity.runOnUiThread { btnDownload.text = "$pct%" }
                 }
-                val savedName = saveMp4ToGallery(tempFile)
+                val savedName = saveMp4ToGallery(tempFile, exportDurMs)
                 activity.runOnUiThread {
                     isExporting = false
                     btnDownload.isEnabled = true
@@ -2182,6 +2187,8 @@ class InstaStoryController(
 
             val decInfo = MediaCodec.BufferInfo()
             val encInfo = MediaCodec.BufferInfo()
+            var totalPcmBytes = 0L
+            val bytesPerSec = max(1L, sampleRate.toLong() * channels * 2L)
             var srcDone = false
             var decDone = false
             var encDone = false
@@ -2250,7 +2257,8 @@ class InstaStoryController(
                                     encInBuf.clear()
                                     val chunk = min(encInBuf.remaining(), bytes.size - offset)
                                     encInBuf.put(bytes, offset, chunk)
-                                    val relPts = max(0L, decInfo.presentationTimeUs - startUs)
+                                    val relPts = (totalPcmBytes * 1_000_000L) / bytesPerSec
+                                    totalPcmBytes += chunk
                                     enc.queueInputBuffer(encInIdx, 0, chunk, relPts, 0)
                                     offset += chunk
                                 }
@@ -2378,7 +2386,7 @@ class InstaStoryController(
 
         val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 3_500_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, 2_200_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
@@ -2390,6 +2398,9 @@ class InstaStoryController(
         var muxAudioTrack = -1
         var muxStarted = false
         val bufferInfo = MediaCodec.BufferInfo()
+        val frameStepUs = 1_000_000L / fps
+        var writtenVideoFrames = 0L
+        var lastVideoPtsUs = -1L
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(0f, 0f, outW.toFloat(), outH.toFloat(), theme.startColor, theme.endColor, Shader.TileMode.CLAMP)
         }
@@ -2415,6 +2426,13 @@ class InstaStoryController(
                     } else if (idx >= 0) {
                         val outBuf = codec.getOutputBuffer(idx)
                         if (outBuf != null && bufferInfo.size > 0 && muxStarted && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            // CRITICAL FIX: Override Surface's System.nanoTime() PTS with exact 0-based frame timeline!
+                            // Without this, players display 59:39:08 duration and drop/desync audio completely.
+                            var fixedPtsUs = writtenVideoFrames * frameStepUs
+                            if (fixedPtsUs <= lastVideoPtsUs) fixedPtsUs = lastVideoPtsUs + 1000L
+                            lastVideoPtsUs = fixedPtsUs
+                            writtenVideoFrames++
+                            bufferInfo.presentationTimeUs = fixedPtsUs
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
                             muxer.writeSampleData(muxVideoTrack, outBuf, bufferInfo)
@@ -2613,12 +2631,13 @@ class InstaStoryController(
         return fileName
     }
 
-    private fun saveMp4ToGallery(file: File): String {
+    private fun saveMp4ToGallery(file: File, durationMs: Long): String {
         val fileName = "Ryft_InstaStory_${System.currentTimeMillis()}.mp4"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.DURATION, max(1000L, durationMs))
                 put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/RyftInstaStory")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
