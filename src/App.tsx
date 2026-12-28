@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, BookOpen, Code2, Globe, LayoutGrid } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Code2, Globe, LayoutGrid, Moon, ShieldCheck, Sun } from 'lucide-react';
 import type {
   AccountGroup,
   BookmarkItem,
@@ -12,6 +12,7 @@ import type {
   StudioView,
 } from './types/browser';
 import {
+  ACCENT_SWATCHES,
   DEFAULT_ACCOUNT_GROUPS,
   DEFAULT_CONFIG,
   DEFAULT_QUICK_SITES,
@@ -675,190 +676,218 @@ export default function App() {
         isExporting={isExporting}
       />
     ) : (
-      /* Default "Browser" view: Flagship Ryft Studio Showcase beside the live phone */
-      <div className="tb-animate-in space-y-10">
-        {/* Flagship Hardware Launch Hero */}
-        <section className="relative overflow-hidden rounded-[28px] border border-zinc-200/80 bg-[#050507] shadow-[0_24px_70px_-24px_rgba(0,0,0,0.45)] dark:border-white/[0.09]">
-          <div className="relative min-h-[340px] w-full sm:min-h-[380px] flex flex-col justify-end">
+      /* Default "Browser" view: Interactive Next-Gen Bento Studio Showcase */
+      <div className="tb-animate-in space-y-6">
+        {/* Flagship Hero with Live Accent Switcher */}
+        <section className="relative overflow-hidden rounded-[30px] border border-zinc-200/80 bg-[#050507] shadow-[0_28px_80px_-24px_rgba(0,0,0,0.5)] dark:border-white/[0.09]">
+          <div className="relative flex min-h-[320px] w-full flex-col justify-between p-6 sm:min-h-[350px] sm:p-9">
             {!heroImgFailed ? (
               <img
                 src={HERO_SHOWCASE_IMG}
-                alt={`${config.appName || 'Ryft'} titanium flagship smartphone render`}
+                alt={`${config.appName || 'Ryft'} titanium flagship smartphone`}
                 referrerPolicy="no-referrer"
                 onError={() => setHeroImgFailed(true)}
-                className="absolute inset-0 h-full w-full object-cover object-center"
+                className="absolute inset-0 h-full w-full object-cover object-center opacity-85"
               />
             ) : (
               <div className="absolute inset-0 bg-gradient-to-br from-[#050507] via-[#101218] to-[#FF4D2A]/25" />
             )}
             <div
               aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/72 to-transparent"
+              className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/65 to-[#050507]/25"
             />
             <div
               aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-r from-[#050507]/85 via-[#050507]/35 to-transparent"
+              className="absolute inset-0 bg-gradient-to-r from-[#050507]/90 via-[#050507]/40 to-transparent"
             />
 
-            <div className="relative z-10 p-6 sm:p-9 lg:p-10">
-              <p className="text-xs font-medium tracking-wide text-zinc-300">
-                {config.packageId} · Native Android WebView · Zero iframe
-              </p>
-              <h1 className="mt-2.5 max-w-2xl font-display text-[clamp(2.15rem,4vw,3.35rem)] font-extrabold leading-[1.03] tracking-[-0.04em] text-white [text-wrap:balance]">
-                {config.appName.trim() || 'Ryft'} — तेज़, कूल, आपका अपना ब्राउज़र
+            {/* Top Bar inside Hero: Package info + Theme Toggle */}
+            <div className="relative z-10 flex items-center justify-between gap-4">
+              <span className="text-xs font-medium tracking-wide text-zinc-300">
+                {config.packageId} · Native Android WebView
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsDark((d) => !d)}
+                aria-label="Toggle studio theme"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3.5 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-white/15"
+              >
+                {isDark ? <Sun className="h-3.5 w-3.5 text-amber-300" /> : <Moon className="h-3.5 w-3.5" />}
+                <span>{isDark ? 'Light' : 'Dark'}</span>
+              </button>
+            </div>
+
+            <div className="relative z-10 mt-10">
+              <h1 className="max-w-xl font-display text-[clamp(2.25rem,4.2vw,3.45rem)] font-extrabold leading-[1.01] tracking-[-0.045em] text-white [text-wrap:balance]">
+                {config.appName.trim() || 'Ryft'} — तेज़, स्मार्ट, अलग
               </h1>
-              <p className="mt-3 max-w-xl text-[14.5px] leading-relaxed text-zinc-300/90">
-                बाईं तरफ़ के लाइव फ़ोन प्रीव्यू में टैब, वॉलपेपर, अकाउंट स्पेस और प्राइवेसी लॉक तुरंत टेस्ट करें। असली APK में हर वेबसाइट बिना iframe सीधे नेटिव{' '}
-                <code className="font-mono text-xs text-white">WebView</code> में खुलती है।
+              <p className="mt-3 max-w-lg text-[14px] leading-relaxed text-zinc-300">
+                लाइव फ़ोन में टैब, थीम और लॉक तुरंत चलाकर देखें। नीचे से रंग बदलते ही पूरा ऐप और Android APK अपडेट हो जाता है।
               </p>
 
-              <div className="mt-6 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleDownloadZip}
-                  disabled={isExporting}
-                  style={{ backgroundColor: config.accentColor }}
-                  className="inline-flex h-11 items-center gap-2 rounded-full px-6 text-xs font-semibold tracking-tight text-white shadow-[0_12px_32px_-10px_rgba(255,77,42,0.8)] transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-60 whitespace-nowrap"
-                >
-                  <span>{isExporting ? 'Preparing ZIP...' : 'Download Android APK ZIP'}</span>
-                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveView('studio')}
-                  className="inline-flex h-11 items-center gap-2 rounded-full border border-white/20 bg-white/[0.08] px-5 text-xs font-medium text-white backdrop-blur-md transition-all duration-150 hover:border-white/35 hover:bg-white/[0.14] active:scale-[0.97] whitespace-nowrap"
-                >
-                  <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Inspect Kotlin Source</span>
-                </button>
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleDownloadZip}
+                    disabled={isExporting}
+                    style={{ backgroundColor: config.accentColor }}
+                    className="inline-flex h-11 items-center gap-2 rounded-full px-6 text-xs font-semibold tracking-tight text-white shadow-[0_14px_34px_-12px_rgba(255,77,42,0.85)] transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <span>{isExporting ? 'Preparing...' : 'Download APK ZIP'}</span>
+                    <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('studio')}
+                    className="inline-flex h-11 items-center gap-2 rounded-full border border-white/20 bg-white/[0.08] px-5 text-xs font-semibold text-white backdrop-blur-md transition-all duration-150 hover:bg-white/[0.15] active:scale-[0.97] whitespace-nowrap"
+                  >
+                    <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Kotlin Code</span>
+                  </button>
+                </div>
+
+                {/* Live Brand Color Switcher */}
+                <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/50 px-3 py-2 backdrop-blur-md" role="group" aria-label="Theme accent">
+                  {ACCENT_SWATCHES.slice(0, 5).map((sw) => {
+                    const active = config.accentColor === sw.value;
+                    return (
+                      <button
+                        key={sw.value}
+                        type="button"
+                        title={sw.name}
+                        onClick={() => {
+                          handleUpdateConfig({ accentColor: sw.value });
+                          showToast(`${sw.name} theme applied`);
+                        }}
+                        className={`h-5 w-5 rounded-full transition-transform duration-150 ${
+                          active ? 'scale-125 ring-2 ring-white ring-offset-1 ring-offset-black' : 'opacity-75 hover:scale-110 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: sw.value }}
+                      />
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Unboxed Architectural Metric Strip */}
-        <section
-          aria-label="Workspace snapshot"
-          className="grid grid-cols-3 divide-x divide-zinc-200 border-y border-zinc-200 py-6 dark:divide-white/[0.08] dark:border-white/[0.08]"
-        >
-          <div className="pr-4 sm:pr-6">
-            <div className="font-display text-[clamp(1.75rem,3vw,2.5rem)] font-extrabold leading-none tracking-[-0.04em] text-zinc-950 dark:text-white tabular-nums">
-              {quickSites.length}
-            </div>
-            <div className="mt-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-              Bundled speed dial sites
-            </div>
-          </div>
-          <div className="px-4 sm:px-6">
-            <div className="font-display text-[clamp(1.75rem,3vw,2.5rem)] font-extrabold leading-none tracking-[-0.04em] text-zinc-950 dark:text-white tabular-nums">
-              {tabs.length}
-            </div>
-            <div className="mt-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-              Active preview tabs
-            </div>
-          </div>
-          <div className="pl-4 sm:pl-6">
-            <div className="font-display text-[clamp(1.75rem,3vw,2.5rem)] font-extrabold leading-none tracking-[-0.04em] text-zinc-950 dark:text-white tabular-nums">
-              70+
-            </div>
-            <div className="mt-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-              Ad &amp; tracker domains blocked
-            </div>
-          </div>
+        {/* Interactive 2x2 Bento Capability Deck */}
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {[
+            {
+              index: '01',
+              title: 'Zero-iframe WebView',
+              desc: 'हर टैब का अपना असली Android WebView — YouTube, Instagram और Google लॉगिन सीधे ऐप में।',
+              actionLabel: 'Inspect code',
+              onClick: () => setActiveView('studio'),
+            },
+            {
+              index: '02',
+              title: 'Speed Dial & Spaces',
+              desc: `${quickSites.length} शॉर्टकट और अलग अकाउंट स्पेस — 1 क्लिक में जोड़ें और सीधे APK में बंडल करें।`,
+              actionLabel: 'Manage sites',
+              onClick: () => setActiveView('sites'),
+            },
+            {
+              index: '03',
+              title: config.adBlockEnabled ? 'Ad Shield Active (70+)' : 'Ad Shield Paused',
+              desc: '70+ विज्ञापन नेटवर्क फ़िल्टर, कॉस्मेटिक CSS हाइडिंग और ऑटो पॉप-अप ब्लॉकर।',
+              actionLabel: config.adBlockEnabled ? 'Pause shield' : 'Enable shield',
+              onClick: () => {
+                setConfig((prev) => ({ ...prev, adBlockEnabled: !prev.adBlockEnabled }));
+                showToast(`Ad Shield ${!config.adBlockEnabled ? 'enabled' : 'paused'}`);
+              },
+            },
+            {
+              index: '04',
+              title: 'Cloud APK Builder',
+              desc: 'PC पर Android Studio की ज़रूरत नहीं — GitHub Actions से 4 चरणों में असली APK तैयार।',
+              actionLabel: 'Open guide',
+              onClick: () => setActiveView('guide'),
+            },
+          ].map((card) => (
+            <button
+              key={card.index}
+              type="button"
+              onClick={card.onClick}
+              className="group flex flex-col justify-between rounded-[24px] border border-zinc-200 bg-white p-5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-zinc-300 dark:border-white/[0.08] dark:bg-[#0C0D12] dark:hover:border-white/[0.2]"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <span
+                  className="font-mono text-xs font-semibold tabular-nums"
+                  style={{ color: config.accentColor }}
+                >
+                  {card.index}
+                </span>
+                <ArrowUpRight className="h-4 w-4 text-zinc-400 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-zinc-900 dark:group-hover:text-white" />
+              </div>
+              <div className="mt-5">
+                <h2 className="font-display text-[17px] font-bold tracking-[-0.025em] text-zinc-950 dark:text-white">
+                  {card.title}
+                </h2>
+                <p className="mt-1.5 text-[12.5px] leading-relaxed text-zinc-600 dark:text-zinc-400">
+                  {card.desc}
+                </p>
+              </div>
+              <div
+                className="mt-4 text-xs font-semibold transition-opacity group-hover:opacity-80"
+                style={{ color: config.accentColor }}
+              >
+                {card.actionLabel}
+              </div>
+            </button>
+          ))}
         </section>
 
-        {/* 2-Column Engine Architecture Showcase */}
-        <section className="grid grid-cols-1 items-stretch gap-8 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
-          <div className="relative overflow-hidden rounded-[24px] border border-zinc-200/80 bg-[#050507] min-h-[240px] dark:border-white/[0.08]">
+        {/* Bottom Visual Architecture Banner + Live Snapshot Numbers */}
+        <section className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
+          <div className="relative min-h-[168px] overflow-hidden rounded-[24px] border border-zinc-200/80 bg-[#050507] dark:border-white/[0.08]">
             {!engineImgFailed ? (
               <img
                 src={SPEED_LAYERS_IMG}
                 alt="Parallel smoked obsidian glass layers representing Ryft multi-tab WebView engine"
                 referrerPolicy="no-referrer"
                 onError={() => setEngineImgFailed(true)}
-                className="h-full w-full object-cover object-center"
+                className="absolute inset-0 h-full w-full object-cover object-center"
               />
             ) : (
-              <div className="h-full w-full bg-gradient-to-br from-[#050507] via-[#12141B] to-[#FF4D2A]/20" />
+              <div className="absolute inset-0 bg-gradient-to-br from-[#050507] via-[#12141B] to-[#FF4D2A]/20" />
             )}
             <div
               aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-[#050507]/90 via-[#050507]/20 to-transparent"
+              className="absolute inset-0 bg-gradient-to-t from-[#050507]/90 via-[#050507]/30 to-transparent"
             />
-            <div className="absolute bottom-0 left-0 right-0 p-5">
-              <p className="text-[11px] font-medium text-zinc-300">
-                Parallel Multi-WebView Architecture
-              </p>
+            <div className="relative z-10 flex h-full flex-col justify-end p-5">
+              <div className="flex items-center gap-2 text-[11px] font-medium text-zinc-300">
+                <ShieldCheck className="h-3.5 w-3.5" style={{ color: config.accentColor }} />
+                <span>Background Audio · WakeLock · Multi-WebView</span>
+              </div>
               <p className="mt-1 font-display text-lg font-bold tracking-tight text-white">
-                Isolated tabs, zero Chrome hand-off
+                Zero Chrome hand-off inside every tab
               </p>
             </div>
           </div>
 
-          <div className="flex flex-col justify-between divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-white/[0.08] dark:border-white/[0.08]">
-            {[
-              {
-                index: '01',
-                title: 'Zero-iframe Native WebView',
-                desc: 'हर टैब का अपना असली android.webkit.WebView — YouTube, Instagram और Google लॉगिन सीधे ऐप में।',
-              },
-              {
-                index: '02',
-                title: 'In-App New Tabs & Pop-up Shield',
-                desc: 'क्लिक किए लिंक हमेशा नए टैब में खुलते हैं और ऑटो पॉप-अप विज्ञापन तुरंत ब्लॉक होते हैं।',
-              },
-              {
-                index: '03',
-                title: 'Built-in Ad & Tracker Blocker',
-                desc: '70+ एड नेटवर्क फ़िल्टर, CSS कॉस्मेटिक विज्ञापन हाइडिंग और लाइव ब्लॉक काउंट।',
-              },
-              {
-                index: '04',
-                title: 'Background Audio Playback',
-                desc: 'स्क्रीन बंद होने या ऐप बदलने पर भी मीडिया सेवा और WakeLock से ऑडियो चालू रहता है।',
-              },
-            ].map((item) => (
-              <div
-                key={item.index}
-                className="flex items-start gap-4 py-4 transition-colors duration-150"
-              >
-                <span
-                  className="font-mono text-xs font-semibold tabular-nums pt-0.5 shrink-0"
-                  style={{ color: config.accentColor }}
-                >
-                  {item.index}
-                </span>
-                <div className="min-w-0">
-                  <h2 className="font-display text-[15.5px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white">
-                    {item.title}
-                  </h2>
-                  <p className="mt-0.5 text-[12.5px] leading-relaxed text-zinc-600 dark:text-zinc-400">
-                    {item.desc}
-                  </p>
-                </div>
-              </div>
-            ))}
+          <div className="grid grid-cols-2 divide-x divide-zinc-200 rounded-[24px] border border-zinc-200 bg-white p-5 dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-[#0C0D12]">
+            <div className="flex flex-col justify-between pr-4">
+              <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Quick Sites
+              </span>
+              <span className="font-display text-4xl font-extrabold leading-none tracking-[-0.04em] text-zinc-950 dark:text-white tabular-nums">
+                {quickSites.length}
+              </span>
+            </div>
+            <div className="flex flex-col justify-between pl-4">
+              <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Open Tabs
+              </span>
+              <span className="font-display text-4xl font-extrabold leading-none tracking-[-0.04em] text-zinc-950 dark:text-white tabular-nums">
+                {tabs.length}
+              </span>
+            </div>
           </div>
-        </section>
-
-        {/* Secondary Workspace Navigation Strip */}
-        <section className="flex flex-wrap items-center gap-3 pt-1">
-          <button
-            type="button"
-            onClick={() => setActiveView('sites')}
-            className="inline-flex h-11 items-center gap-2 rounded-full border border-zinc-300 bg-white px-5 text-xs font-semibold text-zinc-900 transition-all duration-150 hover:border-zinc-400 active:scale-[0.97] dark:border-white/[0.12] dark:bg-[#0C0D12] dark:text-zinc-100 dark:hover:border-white/[0.26] whitespace-nowrap"
-          >
-            <LayoutGrid className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
-            <span>Manage Quick Sites</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView('guide')}
-            className="inline-flex h-11 items-center gap-2 rounded-full border border-zinc-300 bg-white px-5 text-xs font-semibold text-zinc-900 transition-all duration-150 hover:border-zinc-400 active:scale-[0.97] dark:border-white/[0.12] dark:bg-[#0C0D12] dark:text-zinc-100 dark:hover:border-white/[0.26] whitespace-nowrap"
-          >
-            <BookOpen className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
-            <span>GitHub Cloud Build Guide</span>
-          </button>
         </section>
       </div>
     );

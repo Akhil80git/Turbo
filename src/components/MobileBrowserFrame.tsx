@@ -635,8 +635,8 @@ export function MobileBrowserFrame({
 
   return (
     <div className="flex flex-col items-center">
-      {/* Immersive Full-Height Phone Shell (Zero top URL bar, zero < > arrows) */}
-      <div className="relative flex h-[720px] w-full max-w-[390px] flex-col overflow-hidden rounded-[2.25rem] border border-slate-300 bg-[#F4F6FB] shadow-2xl shadow-slate-950/20 dark:border-slate-700/80 dark:bg-[#0B0F17] dark:shadow-black/60">
+      {/* Machined Titanium Flagship Phone Shell */}
+      <div className="tb-phone-chassis relative flex h-[732px] w-full max-w-[392px] flex-col overflow-hidden rounded-[2.85rem] border-[6px] border-[#1D1F27] bg-[#F5F5F7] ring-1 ring-white/10 dark:border-[#1E2028] dark:bg-[#07080B]">
         {hasWp && activeWallpaper && (
           <>
             <img
@@ -648,23 +648,25 @@ export function MobileBrowserFrame({
             <div
               aria-hidden="true"
               className={`pointer-events-none absolute inset-0 ${
-                isDark ? 'bg-[#070B14]/45' : 'bg-[#F8FAFC]/50'
+                isDark ? 'bg-[#050608]/45' : 'bg-[#F5F5F7]/50'
               }`}
             />
           </>
         )}
 
-        {/* Minimal Status Bar */}
-        <div className={`relative z-10 flex h-7 shrink-0 items-center justify-between px-5 text-[11px] font-medium tabular-nums ${
-          hasWp ? (isDark ? 'text-white/90' : 'text-slate-900') : 'text-slate-600 dark:text-slate-400'
+        {/* Minimal Status Bar with Dynamic Island */}
+        <div className={`relative z-10 flex h-8 shrink-0 items-center justify-between px-6 pt-1 text-[11px] font-semibold tabular-nums ${
+          hasWp ? (isDark ? 'text-white/95' : 'text-zinc-950') : 'text-zinc-600 dark:text-zinc-300'
         }`}>
           <span>09:41</span>
-          <div className="h-3.5 w-16 rounded-full bg-slate-900/90 dark:bg-black/80" aria-hidden="true" />
-          <span>{activeTab.isIncognito ? 'Private' : '5G'}</span>
+          <div className="flex h-[22px] w-[82px] items-center justify-end rounded-full bg-black px-2.5 ring-1 ring-white/10" aria-hidden="true">
+            <span className="h-2 w-2 rounded-full bg-[#1C2029] ring-1 ring-white/10" />
+          </div>
+          <span className="text-[10.5px] font-semibold tracking-tight">{activeTab.isIncognito ? 'Private' : '5G'}</span>
         </div>
 
         {/* Ultra-Slim Loading Progress Strip */}
-        <div className="relative z-10 h-[3px] w-full shrink-0 bg-transparent">
+        <div className="relative z-10 h-[2px] w-full shrink-0 bg-transparent">
           {activeTab.isLoading && (
             <div
               className="h-full transition-all duration-150"
@@ -674,26 +676,29 @@ export function MobileBrowserFrame({
         </div>
 
         {/* Immersive Main Viewport */}
-        <div className="relative z-10 flex-1 overflow-y-auto px-3.5 pb-4 pt-2 no-scrollbar">
+        <div className="relative z-10 flex-1 overflow-y-auto px-4 pb-3 pt-2 no-scrollbar">
           {!hasUrl ? (
             <div className="relative flex min-h-full flex-col justify-between gap-4">
-              {/* Soft Ambient Wave Glow behind Header (hidden when wallpaper is active) */}
+              {/* Directional Accent Studio Glow behind Brand (hidden when wallpaper is active) */}
               {!hasWp && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute -left-8 -right-8 -top-6 h-36 rounded-b-[45%] bg-gradient-to-br from-cyan-500/20 via-indigo-500/15 to-fuchsia-500/20 blur-2xl"
+                  className="pointer-events-none absolute -left-10 -right-10 -top-10 h-52 blur-3xl opacity-35"
+                  style={{
+                    background: `radial-gradient(circle at 50% 25%, ${config.accentColor}, transparent 70%)`,
+                  }}
                 />
               )}
 
               <div className="relative space-y-4">
-                {/* Top-Right Home Actions: Dark/Light Toggle + Settings Gear (Home Screen ONLY) */}
-                <div className="absolute right-0.5 top-0 z-10 flex items-center gap-1.5">
+                {/* Top-Right Home Actions: Dark/Light Toggle + Settings Gear */}
+                <div className="absolute right-0 top-0 z-10 flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={onToggleTheme}
                     aria-label="Toggle dark or light theme"
                     title={isDark ? 'Switch to Light mode' : 'Switch to Dark mode'}
-                    className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-300/60 bg-white/75 text-slate-600 backdrop-blur-sm transition-colors hover:border-slate-400 hover:text-slate-900 dark:border-white/15 dark:bg-[#131A26]/80 dark:text-slate-300 dark:hover:border-white/30 dark:hover:text-white"
+                    className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-900/10 bg-white/80 text-zinc-700 backdrop-blur-md transition-all hover:scale-105 hover:text-zinc-950 active:scale-95 dark:border-white/12 dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.14] dark:hover:text-white"
                   >
                     {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
                   </button>
@@ -702,15 +707,20 @@ export function MobileBrowserFrame({
                     onClick={() => setSheet('settings')}
                     aria-label="Browser settings"
                     title="Settings"
-                    className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-300/60 bg-white/75 text-slate-500 backdrop-blur-sm transition-colors hover:border-slate-400 hover:text-slate-900 dark:border-white/15 dark:bg-[#131A26]/80 dark:text-slate-400 dark:hover:border-white/30 dark:hover:text-white"
+                    className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-900/10 bg-white/80 text-zinc-700 backdrop-blur-md transition-all hover:scale-105 hover:text-zinc-950 active:scale-95 dark:border-white/12 dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.14] dark:hover:text-white"
                   >
                     <Settings className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                {/* Compact Centered Brand Hero */}
-                <div className="flex flex-col items-center pt-1.5 text-center">
-                  <div className="h-12 w-12 overflow-hidden rounded-[16px] bg-[#07080B] shadow-xl shadow-black/40 ring-1 ring-white/15">
+                {/* Next-Gen Sculptural Brand Hero */}
+                <div className="flex flex-col items-center pt-5 text-center">
+                  <div
+                    className="h-14 w-14 overflow-hidden rounded-[20px] bg-[#07080B] ring-1 ring-white/15 transition-transform duration-200 hover:scale-105"
+                    style={{
+                      boxShadow: `0 16px 36px -12px ${config.accentColor}66`,
+                    }}
+                  >
                     {!logoFailed ? (
                       <img
                         src={LOGO_SRC}
@@ -721,138 +731,213 @@ export function MobileBrowserFrame({
                       />
                     ) : (
                       <div
-                        className="flex h-full w-full items-center justify-center font-display text-lg font-extrabold text-white"
+                        className="flex h-full w-full items-center justify-center font-display text-xl font-extrabold text-white"
                         style={accentBgStyle}
                       >
                         {(config.appName.trim()[0] || 'R').toUpperCase()}
                       </div>
                     )}
                   </div>
-                  <h2 className="mt-2 font-display text-[22px] font-extrabold leading-tight tracking-[-0.04em] text-slate-900 dark:text-white">
+                  <h2 className={`mt-3 font-display text-[28px] font-extrabold leading-none tracking-[-0.05em] ${
+                    hasWp ? (isDark ? 'text-white' : 'text-zinc-950') : 'text-zinc-950 dark:text-white'
+                  }`}>
                     {config.appName.trim() || 'Ryft'}
                   </h2>
-                  <p className="mt-0.5 text-[10.5px] font-medium text-slate-500 dark:text-zinc-400">
-                    {activeTab.isIncognito ? 'Private session · No history' : 'Superfast · Private · Ad-Free'}
+                  <p className={`mt-1.5 text-[11px] font-medium tracking-wide ${
+                    hasWp ? (isDark ? 'text-zinc-200/85' : 'text-zinc-800') : 'text-zinc-500 dark:text-zinc-400'
+                  }`}>
+                    {activeTab.isIncognito ? 'Private session · Zero trace' : 'Superfast · Private · Ad-Free'}
                   </p>
                 </div>
 
-                {/* Home Screen Content — Driven by Selected Template (DEFAULT: simple — NO accounts!) */}
+                {/* Instant Home Command Search Trigger */}
+                <button
+                  type="button"
+                  onClick={() => addressInputRef.current?.focus()}
+                  className="flex h-11 w-full items-center gap-2.5 rounded-2xl border border-zinc-900/10 bg-white/85 px-3.5 text-left text-[12.5px] text-zinc-500 shadow-sm backdrop-blur-md transition-all hover:border-zinc-900/20 active:scale-[0.985] dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-zinc-400 dark:hover:border-white/[0.2]"
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0" style={accentStyle} />
+                  <span className="truncate flex-1">
+                    Search {SEARCH_ENGINES[config.searchEngine].name} or enter URL…
+                  </span>
+                  <span className="font-mono text-[10px] text-zinc-400 dark:text-zinc-500">⌘K</span>
+                </button>
+
+                {/* Home Screen Content — Next-Gen Bento Launcher (DEFAULT: simple) */}
                 {homeTemplate !== 'accounts' ? (
-                  <div
-                    className={`mt-2 rounded-[24px] px-3 py-6 ${
-                      homeTemplate === 'simple'
-                        ? 'border border-slate-900/10 bg-white/80 shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-[#0E1523]/70'
-                        : 'bg-transparent'
-                    }`}
-                  >
-                    <div className="grid grid-cols-3 justify-items-center gap-x-2 gap-y-5">
-                      {[
-                        {
-                          id: 'yt-music',
-                          label: 'YT Music',
-                          bg: '#FF0033',
-                          icon: <Music2 className="h-7 w-7 text-white" />,
-                          onClick: () => onNavigate('https://music.youtube.com'),
-                        },
-                        {
-                          id: 'turbo-saver',
-                          label: 'Turbo Saver',
-                          bg: '#0EA5E9',
-                          icon: <Download className="h-7 w-7 text-white" />,
-                          onClick: () => onNavigate('https://www.youtube.com'),
-                        },
-                        {
-                          id: 'exam-studio',
-                          label: 'Exam Studio',
-                          bg: '#10B981',
-                          icon: <FileCheck2 className="h-7 w-7 text-white" />,
-                          onClick: () => onNavigate('https://www.google.com'),
-                        },
-                      ].map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={item.onClick}
-                          className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
-                        >
-                          <div
-                            style={{ backgroundColor: item.bg }}
-                            className="flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border border-white/25 shadow-md transition-transform group-hover:-translate-y-0.5"
-                          >
-                            {item.icon}
+                  <div className="space-y-2.5">
+                    {/* Featured Flagship Duo Cards */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('https://music.youtube.com')}
+                        className="group relative flex h-[86px] flex-col justify-between overflow-hidden rounded-[22px] border border-white/15 bg-gradient-to-br from-[#FF1744] via-[#C8102E] to-[#4A0514] p-3.5 text-left shadow-lg shadow-rose-950/30 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97]"
+                      >
+                        <div className="flex items-center justify-between">
+                          <Music2 className="h-5 w-5 text-white" />
+                          <ChevronRight className="h-3.5 w-3.5 text-white/70 transition-transform group-hover:translate-x-0.5" />
+                        </div>
+                        <div>
+                          <div className="font-display text-[13.5px] font-bold leading-tight text-white">
+                            YT Music
                           </div>
-                          <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
-                            {item.label}
+                          <div className="text-[10px] font-medium text-white/75">
+                            Background audio
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('https://www.youtube.com')}
+                        className="group relative flex h-[86px] flex-col justify-between overflow-hidden rounded-[22px] border border-white/15 bg-gradient-to-br from-[#161922] via-[#101219] to-[#08090D] p-3.5 text-left shadow-lg shadow-black/30 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97]"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span
+                            className="flex h-7 w-7 items-center justify-center rounded-xl text-white"
+                            style={{ backgroundColor: config.accentColor }}
+                          >
+                            <Download className="h-3.5 w-3.5" />
                           </span>
-                        </button>
-                      ))}
+                          <ChevronRight className="h-3.5 w-3.5 text-white/60 transition-transform group-hover:translate-x-0.5" />
+                        </div>
+                        <div>
+                          <div className="font-display text-[13.5px] font-bold leading-tight text-white">
+                            Media Saver
+                          </div>
+                          <div className="text-[10px] font-medium text-zinc-400">
+                            Ultra-fast downloads
+                          </div>
+                        </div>
+                      </button>
                     </div>
 
-                    <div className="mt-5 grid grid-cols-3 justify-items-center gap-x-2">
-                      {[
-                        { name: 'YouTube', url: 'https://www.youtube.com', accent: '#FF0000' },
-                        { name: 'Google', url: 'https://www.google.com', accent: '#4285F4' },
-                      ].map((site) => (
-                        <button
-                          key={site.url}
-                          type="button"
-                          onClick={() => onNavigate(site.url)}
-                          className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
-                        >
-                          <SiteIcon
-                            name={site.name}
-                            url={site.url}
-                            fallbackColor={site.accent}
-                            className="h-[58px] w-[58px] rounded-[18px] border border-slate-900/10 shadow-md transition-transform group-hover:-translate-y-0.5 dark:border-white/20"
-                          />
-                          <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
-                            {site.name}
-                          </span>
-                        </button>
-                      ))}
-                      {[
-                        { name: 'P2P Chat', url: 'https://p2pchat-lake.vercel.app/', accent: '#6366F1' },
-                      ].map((item) => (
-                        <button
-                          key={item.url}
-                          type="button"
-                          onClick={() => onNavigate(item.url)}
-                          className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
-                        >
-                          <div
-                            style={{ backgroundColor: item.accent }}
-                            className="flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border border-white/25 shadow-md transition-transform group-hover:-translate-y-0.5"
+                    {/* Balanced 4-Column Quick Dock (Zero orphan icons!) */}
+                    <div
+                      className={`rounded-[24px] p-3.5 ${
+                        homeTemplate === 'simple'
+                          ? 'border border-zinc-900/[0.08] bg-white/80 shadow-sm backdrop-blur-xl dark:border-white/[0.09] dark:bg-[#101218]/85'
+                          : 'bg-transparent px-1'
+                      }`}
+                    >
+                      <div className="grid grid-cols-4 gap-x-2 gap-y-4">
+                        {[
+                          {
+                            id: 'exam',
+                            label: 'Exam',
+                            onClick: () => onNavigate('https://www.google.com'),
+                            node: (
+                              <div className="flex h-[50px] w-[50px] items-center justify-center rounded-[16px] bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-md shadow-emerald-950/25">
+                                <FileCheck2 className="h-5 w-5" />
+                              </div>
+                            ),
+                          },
+                          {
+                            id: 'youtube',
+                            label: 'YouTube',
+                            onClick: () => onNavigate('https://www.youtube.com'),
+                            node: (
+                              <SiteIcon
+                                name="YouTube"
+                                url="https://www.youtube.com"
+                                fallbackColor="#FF0000"
+                                className="h-[50px] w-[50px] rounded-[16px] border border-black/10 shadow-md dark:border-white/15"
+                              />
+                            ),
+                          },
+                          {
+                            id: 'google',
+                            label: 'Google',
+                            onClick: () => onNavigate('https://www.google.com'),
+                            node: (
+                              <SiteIcon
+                                name="Google"
+                                url="https://www.google.com"
+                                fallbackColor="#4285F4"
+                                className="h-[50px] w-[50px] rounded-[16px] border border-black/10 shadow-md dark:border-white/15"
+                              />
+                            ),
+                          },
+                          {
+                            id: 'p2p',
+                            label: 'P2P Chat',
+                            onClick: () => onNavigate('https://p2pchat-lake.vercel.app/'),
+                            node: (
+                              <div className="flex h-[50px] w-[50px] items-center justify-center rounded-[16px] bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-950/30">
+                                <MessageCircle className="h-5 w-5" />
+                              </div>
+                            ),
+                          },
+                          {
+                            id: 'translate',
+                            label: 'Translate',
+                            onClick: () => onNavigate('https://translate.google.com'),
+                            node: (
+                              <SiteIcon
+                                name="Translate"
+                                url="https://translate.google.com"
+                                fallbackColor="#2563EB"
+                                className="h-[50px] w-[50px] rounded-[16px] border border-black/10 shadow-md dark:border-white/15"
+                              />
+                            ),
+                          },
+                          {
+                            id: 'wallpaper',
+                            label: 'Themes',
+                            onClick: () => setSheet('wallpapers'),
+                            node: (
+                              <div className="flex h-[50px] w-[50px] items-center justify-center rounded-[16px] border border-zinc-900/10 bg-zinc-100 text-zinc-800 shadow-sm dark:border-white/12 dark:bg-white/[0.08] dark:text-zinc-100">
+                                <ImageIcon className="h-5 w-5" />
+                              </div>
+                            ),
+                          },
+                          {
+                            id: 'shield',
+                            label: config.adBlockEnabled ? 'Shield ON' : 'Shield',
+                            onClick: onToggleAdBlock,
+                            node: (
+                              <div
+                                className="flex h-[50px] w-[50px] items-center justify-center rounded-[16px] border shadow-sm transition-colors"
+                                style={
+                                  config.adBlockEnabled
+                                    ? {
+                                        backgroundColor: `${config.accentColor}22`,
+                                        borderColor: `${config.accentColor}66`,
+                                        color: config.accentColor,
+                                      }
+                                    : undefined
+                                }
+                              >
+                                <ShieldCheck className="h-5 w-5" />
+                              </div>
+                            ),
+                          },
+                          {
+                            id: 'tabs',
+                            label: `${tabs.length} Tabs`,
+                            onClick: () => setSheet('tabs'),
+                            node: (
+                              <div className="flex h-[50px] w-[50px] items-center justify-center rounded-[16px] border border-zinc-900/10 bg-zinc-100 text-zinc-800 shadow-sm dark:border-white/12 dark:bg-white/[0.08] dark:text-zinc-100">
+                                <LayoutGrid className="h-5 w-5" />
+                              </div>
+                            ),
+                          },
+                        ].map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={item.onClick}
+                            className="group flex flex-col items-center gap-1.5 transition-transform active:scale-95"
                           >
-                            <MessageCircle className="h-7 w-7 text-white" />
-                          </div>
-                          <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
-                            {item.name}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="mt-5 grid grid-cols-3 justify-items-center gap-x-2">
-                      {[
-                        { name: 'Translate', url: 'https://translate.google.com', accent: '#4285F4' },
-                      ].map((site) => (
-                        <button
-                          key={site.url}
-                          type="button"
-                          onClick={() => onNavigate(site.url)}
-                          className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
-                        >
-                          <SiteIcon
-                            name={site.name}
-                            url={site.url}
-                            fallbackColor={site.accent}
-                            className="h-[58px] w-[58px] rounded-[18px] border border-slate-900/10 shadow-md transition-transform group-hover:-translate-y-0.5 dark:border-white/20"
-                          />
-                          <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
-                            {site.name}
-                          </span>
-                        </button>
-                      ))}
+                            <div className="transition-transform duration-150 group-hover:-translate-y-0.5">
+                              {item.node}
+                            </div>
+                            <span className="w-full truncate text-center text-[10.5px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200">
+                              {item.label}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 ) : (
@@ -1015,12 +1100,16 @@ export function MobileBrowserFrame({
               </div>
 
               {/* Quiet Shield Summary */}
-              <div className="relative flex items-center justify-between border-t border-slate-200 px-1 pt-2.5 text-[10.5px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
+              <div className={`relative flex items-center justify-between border-t px-1 pt-2.5 text-[10.5px] font-medium ${
+                hasWp
+                  ? (isDark ? 'border-white/15 text-zinc-200/80' : 'border-zinc-900/10 text-zinc-700')
+                  : 'border-zinc-200 text-zinc-500 dark:border-white/[0.07] dark:text-zinc-400'
+              }`}>
                 <span>Shield {config.adBlockEnabled ? 'ON' : 'OFF'}</span>
                 <span aria-hidden="true">·</span>
                 <span>Pop-up {config.popupBlockEnabled ? 'ON' : 'OFF'}</span>
                 <span aria-hidden="true">·</span>
-                <span>BG Play {config.backgroundPlayEnabled ? 'ON' : 'OFF'}</span>
+                <span>BG Audio {config.backgroundPlayEnabled ? 'ON' : 'OFF'}</span>
               </div>
             </div>
           ) : (
@@ -1034,11 +1123,11 @@ export function MobileBrowserFrame({
                     onClick={() => setSheet(sheet === 'menu' ? 'none' : 'menu')}
                     aria-label="Site options"
                     title="Site options"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/25 bg-[#0B0F17]/75 text-white shadow-sm backdrop-blur-sm transition-colors hover:bg-[#0B0F17]"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/20 bg-[#0A0B0F]/85 text-white shadow-sm backdrop-blur-md transition-colors hover:bg-black"
                   >
                     <MoreHorizontal className="h-4 w-4" />
                   </button>
-                  <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="flex min-w-0 items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
                     <Globe className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate font-mono">{getDisplayHost(activeTab.url)}</span>
                   </div>
@@ -1047,7 +1136,7 @@ export function MobileBrowserFrame({
                   type="button"
                   onClick={() => onToggleBookmark(activeTab.title, activeTab.url)}
                   aria-label={isCurrentBookmarked ? 'Remove bookmark' : 'Save bookmark'}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200/70 text-slate-600 transition-colors hover:bg-slate-200 dark:bg-[#1B2434] dark:text-slate-300"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-200/80 text-zinc-700 transition-colors hover:bg-zinc-200 dark:bg-white/[0.08] dark:text-zinc-200"
                 >
                   <Star
                     className="h-4 w-4"
@@ -1057,17 +1146,17 @@ export function MobileBrowserFrame({
               </div>
 
               {activeTab.openedFromTabTitle && (
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                   Opened in a new internal tab from{' '}
-                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                  <span className="font-medium text-zinc-800 dark:text-zinc-200">
                     {activeTab.openedFromTabTitle}
                   </span>
                 </div>
               )}
 
-              <div className="rounded-3xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131A26]">
+              <div className="rounded-3xl border border-zinc-200 bg-white p-5 dark:border-white/[0.08] dark:bg-[#101218]">
                 <div className="flex items-start justify-between gap-3">
-                  <h3 className="font-display text-xl font-bold leading-snug text-slate-900 dark:text-white break-words">
+                  <h3 className="font-display text-xl font-bold leading-snug text-zinc-950 dark:text-white break-words">
                     {activeTab.title}
                   </h3>
                   <SiteIcon
@@ -1078,9 +1167,9 @@ export function MobileBrowserFrame({
                   />
                 </div>
 
-                <p className="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                <p className="mt-3 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
                   वेब प्रीव्यू में iframe सुरक्षा के कारण लाइव साइट सीधे नहीं खुलती, पर आपके{' '}
-                  <strong className="font-semibold text-slate-900 dark:text-slate-200">
+                  <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
                     {config.appName} APK
                   </strong>{' '}
                   में यह पूरी स्क्रीन पर असली Android{' '}
@@ -1092,7 +1181,7 @@ export function MobileBrowserFrame({
                     href={activeTab.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full border border-zinc-300 px-4 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-100 dark:border-white/[0.14] dark:text-zinc-100 dark:hover:bg-white/[0.08]"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                     <span>Open externally</span>
@@ -1100,8 +1189,8 @@ export function MobileBrowserFrame({
                 </div>
               </div>
 
-              <div className="rounded-3xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#131A26]">
-                <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <div className="rounded-3xl border border-zinc-200 bg-white p-4 dark:border-white/[0.08] dark:bg-[#101218]">
+                <h4 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                   Open links in new internal tab (no Chrome)
                 </h4>
                 <div className="mt-3 space-y-2">
@@ -1114,17 +1203,17 @@ export function MobileBrowserFrame({
                       key={link.url}
                       type="button"
                       onClick={() => onCreateTab(link.url, activeTab.isIncognito, activeTab.title)}
-                      className="flex min-h-[46px] w-full items-center justify-between rounded-2xl bg-slate-50 px-3.5 text-left transition-colors hover:bg-slate-100 dark:bg-[#1B2434] dark:hover:bg-slate-800"
+                      className="flex min-h-[46px] w-full items-center justify-between rounded-2xl bg-zinc-50 px-3.5 text-left transition-colors hover:bg-zinc-100 dark:bg-white/[0.05] dark:hover:bg-white/[0.09]"
                     >
                       <div className="min-w-0">
-                        <div className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
+                        <div className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
                           {link.label}
                         </div>
-                        <div className="truncate font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+                        <div className="truncate font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400">
                           Opens in new {config.appName} tab
                         </div>
                       </div>
-                      <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+                      <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" />
                     </button>
                   ))}
                 </div>
@@ -1135,7 +1224,7 @@ export function MobileBrowserFrame({
 
         {/* Full-Screen Android Recent-Apps Style Horizontal Tab Carousel */}
         {sheet === 'tabs' && (
-          <div className="absolute inset-0 z-30 flex flex-col justify-between bg-[#0B0F17]/90 pb-4 pt-2 backdrop-blur-xl">
+          <div className="absolute inset-0 z-30 flex flex-col justify-between bg-[#050507]/92 pb-4 pt-2 backdrop-blur-2xl">
             <div
               ref={carouselRef}
               onScroll={handleCarouselScroll}
@@ -2888,15 +2977,15 @@ export function MobileBrowserFrame({
           className="relative shrink-0 touch-none select-none px-3 pb-3 pt-1.5 [-webkit-touch-callout:none]"
         >
           <div
-            className={`relative flex h-14 items-center gap-1.5 overflow-hidden rounded-[26px] border px-2 shadow-lg transition-colors ${
+            className={`relative flex h-14 items-center gap-1.5 overflow-hidden rounded-[28px] border px-2 shadow-xl backdrop-blur-2xl transition-colors ${
               activeTab.isIncognito
-                ? 'border-violet-500/40 bg-violet-950 text-white shadow-black/40'
-                : 'border-slate-200 bg-white text-slate-900 shadow-slate-900/10 dark:border-slate-700/80 dark:bg-[#131A26] dark:text-slate-100 dark:shadow-black/50'
+                ? 'border-violet-500/40 bg-violet-950/90 text-white shadow-black/50'
+                : 'border-zinc-900/10 bg-white/85 text-zinc-950 shadow-zinc-950/15 dark:border-white/[0.12] dark:bg-[#11131A]/88 dark:text-zinc-100 dark:shadow-black/60'
             }`}
           >
             {/* Slim charging progress bar across top edge of dock during 0.25s hold */}
             <div
-              className="pointer-events-none absolute left-4 right-4 top-0 h-[3px] origin-left rounded-full"
+              className="pointer-events-none absolute left-4 right-4 top-0 h-[2.5px] origin-left rounded-full"
               style={{
                 backgroundColor: config.accentColor,
                 opacity: showHoldIndicator ? 1 : 0,
@@ -2905,13 +2994,13 @@ export function MobileBrowserFrame({
               }}
             />
 
-            {/* Tap Tabs Counter (Left · Hold anywhere on bar 0.25s also opens tabs) */}
+            {/* Tap Tabs Counter */}
             <button
               type="button"
               onClick={() => setSheet((prev) => (prev === 'tabs' ? 'none' : 'tabs'))}
               aria-label={`Open tabs switcher, ${tabs.length} open`}
               title="Tap for tabs · Hold anywhere on bar 0.25s"
-              className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-full transition-transform hover:bg-slate-100 dark:hover:bg-slate-800 ${
+              className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-full transition-transform hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] ${
                 isHoldingTabs && showHoldIndicator ? 'scale-95' : 'scale-100'
               }`}
             >
@@ -2921,7 +3010,7 @@ export function MobileBrowserFrame({
                     ? { borderColor: config.accentColor, color: config.accentColor }
                     : undefined
                 }
-                className="flex h-6 w-6 items-center justify-center rounded-lg border-2 border-slate-700 text-[10.5px] font-bold text-slate-800 tabular-nums transition-colors dark:border-slate-200 dark:text-slate-100"
+                className="flex h-6 w-6 items-center justify-center rounded-lg border-[1.75px] border-zinc-800 text-[10.5px] font-bold text-zinc-900 tabular-nums transition-colors dark:border-zinc-200 dark:text-white"
               >
                 {tabs.length}
               </span>
@@ -2930,16 +3019,16 @@ export function MobileBrowserFrame({
             {/* Unified Thumb-Zone URL / Search Input */}
             <form onSubmit={handleAddressSubmit} className="min-w-0 flex-1">
               <div
-                className={`flex h-10 items-center gap-2 rounded-[20px] px-3 transition-colors ${
+                className={`flex h-10 items-center gap-2 rounded-full px-3.5 transition-colors ${
                   activeTab.isIncognito
                     ? 'bg-violet-900/70 text-violet-100'
-                    : 'bg-slate-100 text-slate-900 dark:bg-[#1B2434] dark:text-slate-100'
+                    : 'bg-zinc-100/90 text-zinc-950 dark:bg-white/[0.07] dark:text-white'
                 }`}
               >
                 {hasUrl ? (
                   <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
                 ) : (
-                  <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
                 )}
                 <input
                   ref={addressInputRef}
@@ -2958,7 +3047,7 @@ export function MobileBrowserFrame({
                   onChange={(e) => setAddressDraft(e.target.value)}
                   placeholder={`Search ${SEARCH_ENGINES[config.searchEngine].name} or URL`}
                   aria-label="Address bar"
-                  className="w-full min-w-0 bg-transparent font-mono text-[12px] outline-none placeholder:font-sans placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                  className="w-full min-w-0 bg-transparent font-mono text-[12px] outline-none placeholder:font-sans placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
                 />
                 {hasUrl && (
                   <button
@@ -2966,7 +3055,7 @@ export function MobileBrowserFrame({
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={onReload}
                     aria-label="Refresh page"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-700"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-500 hover:bg-zinc-200 dark:text-zinc-300 dark:hover:bg-white/10"
                   >
                     <RotateCw className={`h-3.5 w-3.5 ${activeTab.isLoading ? 'animate-spin' : ''}`} />
                   </button>
@@ -2982,7 +3071,7 @@ export function MobileBrowserFrame({
                 setSheet('none');
               }}
               aria-label="Home"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-white/[0.08]"
             >
               <Home className="h-4.5 w-4.5" />
             </button>
@@ -2990,8 +3079,8 @@ export function MobileBrowserFrame({
         </div>
       </div>
 
-      <p className="mt-3 text-center text-[11.5px] text-slate-500 dark:text-slate-400">
-        बॉटम बार में कहीं भी 0.25 सेकंड होल्ड करें → टैब्स खुलेंगे · कार्ड को ऊपर स्वाइप करके टैब बंद करें
+      <p className="mt-3 text-center text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+        बॉटम बार में 0.25s होल्ड करें → टैब्स खुलेंगे · कार्ड ऊपर स्वाइप करके बंद करें
       </p>
     </div>
   );
