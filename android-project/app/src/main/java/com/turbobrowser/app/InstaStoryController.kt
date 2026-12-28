@@ -18,11 +18,18 @@ import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.TextUtils
@@ -45,6 +52,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.abs
@@ -100,6 +108,9 @@ class InstaStoryController(
         val kind: LayerKind,
         val uri: Uri?,
         val aspect: Float,
+        val durationMs: Long,
+        val trimStartMs: Long,
+        val trimLengthMs: Long, // 0 = full
         val text: String,
         val textStyle: TextStyleMode,
         val cx: Float,
@@ -108,7 +119,6 @@ class InstaStoryController(
         val scale: Float,
         val rotationDeg: Float,
         val flipX: Boolean,
-        val muted: Boolean,
         val shape: LayerShape
     )
 
@@ -117,6 +127,9 @@ class InstaStoryController(
         val kind: LayerKind,
         val uri: Uri? = null,
         var aspect: Float = 1f,
+        var durationMs: Long = 0L,
+        var trimStartMs: Long = 0L,
+        var trimLengthMs: Long = 30_000L, // default 30s (0 = full)
         var text: String = "",
         var textStyle: TextStyleMode = TextStyleMode.PILL_DARK,
         var cx: Float = 0.5f,
@@ -125,7 +138,6 @@ class InstaStoryController(
         var scale: Float = 1f,
         var rotationDeg: Float = 0f,
         var flipX: Boolean = false,
-        var muted: Boolean = true,
         var shape: LayerShape = LayerShape.ROUNDED,
         var view: FrameLayout? = null,
         var mediaContent: View? = null,
@@ -133,8 +145,8 @@ class InstaStoryController(
         var player: MediaPlayer? = null
     ) {
         fun snapshot() = LayerSnapshot(
-            id, kind, uri, aspect, text, textStyle,
-            cx, cy, widthFrac, scale, rotationDeg, flipX, muted, shape
+            id, kind, uri, aspect, durationMs, trimStartMs, trimLengthMs,
+            text, textStyle, cx, cy, widthFrac, scale, rotationDeg, flipX, shape
         )
     }
 
@@ -149,15 +161,59 @@ class InstaStoryController(
         BgTheme("pearl", "Pearl", Color.parseColor("#F8FAFC"), Color.parseColor("#CBD5E1"), false)
     )
 
+    private val durationPresetsSec = listOf(15, 30, 60, 90, 0) // 0 = Full
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val trimLoopRunnable = object : Runnable {
+        override fun run() {
+            if (!isOpen) return
+            // Loop local music strictly inside [musicStartMs, musicStartMs + musicLengthMs]
+            val mp = musicPlayer
+            if (mp != null && musicPrepared && musicPlaying && musicLengthMs > 0) {
+                try {
+                    val pos = mp.currentPosition
+                    if (pos < musicStartMs - 200 || pos >= musicStartMs + musicLengthMs) {
+                        mp.seekTo(musicStartMs)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            // Loop every video layer strictly inside its own [trimStartMs, trimStartMs + trimLengthMs]
+            layers.forEach { l ->
+                if (l.kind == LayerKind.VIDEO) {
+                    val p = l.player
+                    if (p != null) {
+                        try {
+                            if (p.isPlaying) {
+                                val pos = p.currentPosition.toLong()
+                                val start = l.trimStartMs
+                                val len = l.trimLengthMs
+                                if (pos < start - 200 || (len > 0 && pos >= start + len)) {
+                                    p.seekTo(start.toInt())
+                                }
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+            mainHandler.postDelayed(this, 220L)
+        }
+    }
+
     var isOpen: Boolean = false
         private set
 
     private var currentBgIndex: Int = 0
-    private var drawerMode: String = "media" // "media" | "music" | "bg" | "layouts"
+    private var drawerMode: String = "media" // "media" | "music" | "trim" | "bg" | "layouts"
     private var isPreviewMode: Boolean = false
     private var isExporting: Boolean = false
 
-    // Local Music State
+    // Strict Audio Priority Rule:
+    // - If musicUri != null -> ALL videos auto-muted (0f), ALL keep playing visually, ONLY Music plays!
+    // - Else if no music -> ALL videos play visually, ONLY activeAudioVideoId plays sound (or null = mute all)!
+    private var activeAudioVideoId: String? = null
+
+    // Local Music State (Instagram-style start + duration)
     private var musicUri: Uri? = null
     private var musicTitle: String = ""
     private var musicPlayer: MediaPlayer? = null
@@ -165,7 +221,7 @@ class InstaStoryController(
     private var musicPlaying: Boolean = false
     private var musicDurationMs: Int = 0
     private var musicStartMs: Int = 0
-    private var musicVolume: Float = 0.85f
+    private var musicLengthMs: Int = 30_000 // default 30s (0 = full)
     private var showMusicSticker: Boolean = true
 
     private val pickedAssets = mutableListOf<MediaAsset>()
@@ -196,7 +252,8 @@ class InstaStoryController(
     private lateinit var cornerKnob: View
     private lateinit var layerToolbar: LinearLayout
     private lateinit var btnShape: TextView
-    private lateinit var btnMute: TextView
+    private lateinit var btnTrim: TextView
+    private lateinit var btnSound: TextView
     private lateinit var btnEditText: TextView
     private lateinit var trayPanel: LinearLayout
     private lateinit var drawerHeader: TextView
@@ -205,7 +262,7 @@ class InstaStoryController(
 
     // Gesture state
     private var activeLayer: StoryLayer? = null
-    private var gestureMode: Int = 0 // 0=none, 1=move, 2=cornerResizeRotate, 3=pinchTwist
+    private var gestureMode: Int = 0
     private var lastX: Float = 0f
     private var lastY: Float = 0f
     private var startDist: Float = 1f
@@ -225,9 +282,52 @@ class InstaStoryController(
     private fun isLight(): Boolean = !store.darkMode
 
     private fun selectedLayer(): StoryLayer? = layers.find { it.id == selectedLayerId }
+    private fun hasMusic(): Boolean = musicUri != null
+    private fun hasVideo(): Boolean = layers.any { it.kind == LayerKind.VIDEO }
+    private fun willExportVideo(): Boolean = hasVideo() || hasMusic()
 
     private fun stageW(): Int = if (::stageFrame.isInitialized && stageFrame.width > 0) stageFrame.width else dp(260)
     private fun stageH(): Int = if (::stageFrame.isInitialized && stageFrame.height > 0) stageFrame.height else dp(462)
+
+    private fun computeExportDurationMs(): Long {
+        if (hasMusic()) {
+            val total = max(1000, musicDurationMs).toLong()
+            val avail = max(1000L, total - musicStartMs.toLong())
+            return if (musicLengthMs > 0) min(musicLengthMs.toLong(), avail) else min(90_000L, avail)
+        }
+        val vids = layers.filter { it.kind == LayerKind.VIDEO }
+        if (vids.isNotEmpty()) {
+            val owner = vids.find { it.id == activeAudioVideoId } ?: vids.first()
+            val avail = max(1000L, max(1000L, owner.durationMs) - owner.trimStartMs)
+            val len = if (owner.trimLengthMs > 0L) owner.trimLengthMs else 30_000L
+            return min(len, avail)
+        }
+        return 0L
+    }
+
+    /**
+     * Enforces exact audio rule on every video player:
+     * - If Music is added -> ALL videos muted (0f), ALL keep playing visually
+     * - If NO Music -> ONLY activeAudioVideoId plays sound (1f), rest muted (0f)
+     */
+    private fun syncVideoAudioVolumes() {
+        val musicOn = hasMusic()
+        layers.forEach { l ->
+            if (l.kind == LayerKind.VIDEO) {
+                val vol = if (!musicOn && l.id == activeAudioVideoId) 1f else 0f
+                try {
+                    l.player?.setVolume(vol, vol)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        updateSaveButtonLabel()
+    }
+
+    private fun updateSaveButtonLabel() {
+        if (!built || isExporting) return
+        btnDownload.text = if (willExportVideo()) "Video" else "Photo"
+    }
 
     fun openOverlay() {
         if (!built) buildUi()
@@ -236,10 +336,13 @@ class InstaStoryController(
         overlayRoot.bringToFront()
         refreshTheme()
         resumeAllPlayback()
+        syncVideoAudioVolumes()
         renderDrawer()
         updateEmptyState()
         updateSelectionUi()
         updateLayerToolbar()
+        mainHandler.removeCallbacks(trimLoopRunnable)
+        mainHandler.post(trimLoopRunnable)
         onVisibilityChanged()
     }
 
@@ -249,6 +352,7 @@ class InstaStoryController(
             togglePreviewMode(false)
             return true
         }
+        mainHandler.removeCallbacks(trimLoopRunnable)
         pauseAllPlayback()
         isOpen = false
         overlayRoot.visibility = View.GONE
@@ -300,25 +404,19 @@ class InstaStoryController(
         reAddChromeLayers()
         prev.forEach { snap ->
             val l = StoryLayer(
-                id = snap.id,
-                kind = snap.kind,
-                uri = snap.uri,
-                aspect = snap.aspect,
-                text = snap.text,
-                textStyle = snap.textStyle,
-                cx = snap.cx,
-                cy = snap.cy,
-                widthFrac = snap.widthFrac,
-                scale = snap.scale,
-                rotationDeg = snap.rotationDeg,
-                flipX = snap.flipX,
-                muted = snap.muted,
-                shape = snap.shape
+                id = snap.id, kind = snap.kind, uri = snap.uri, aspect = snap.aspect,
+                durationMs = snap.durationMs, trimStartMs = snap.trimStartMs, trimLengthMs = snap.trimLengthMs,
+                text = snap.text, textStyle = snap.textStyle, cx = snap.cx, cy = snap.cy,
+                widthFrac = snap.widthFrac, scale = snap.scale, rotationDeg = snap.rotationDeg,
+                flipX = snap.flipX, shape = snap.shape
             )
             layers.add(l)
             attachLayerView(l)
         }
+        val firstVid = layers.firstOrNull { it.kind == LayerKind.VIDEO }
+        activeAudioVideoId = firstVid?.id
         selectedLayerId = null
+        syncVideoAudioVolumes()
         bringChromeAboveLayers()
         updateEmptyState()
         updateSelectionUi()
@@ -337,8 +435,7 @@ class InstaStoryController(
     }
 
     /**
-     * IMPORTANT: Adds picked photos & videos ONLY to the bottom "All Media" tray!
-     * Does NOT auto-drop them onto the canvas — user drags & drops freely onto the story!
+     * Adds picked photos & videos ONLY to the bottom "All Media" tray!
      */
     fun onMediaPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -359,12 +456,7 @@ class InstaStoryController(
                 val asset = if (isVideo) {
                     val info = readVideoInfo(uri)
                     if (info.thumb != null) thumbCache[key] = info.thumb
-                    MediaAsset(
-                        uri = uri,
-                        isVideo = true,
-                        aspect = info.aspect,
-                        durationMs = info.durationMs
-                    )
+                    MediaAsset(uri = uri, isVideo = true, aspect = info.aspect, durationMs = info.durationMs)
                 } else {
                     val aspect = readImageAspect(uri)
                     val thumb = decodeSampledBitmap(uri, 220)
@@ -379,11 +471,7 @@ class InstaStoryController(
             activity.runOnUiThread {
                 drawerMode = "media"
                 if (built && isOpen) renderDrawer()
-                Toast.makeText(
-                    activity,
-                    "$addedCount added to bottom tray · Drag onto story!",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(activity, "$addedCount added to bottom tray · Drag onto story!", Toast.LENGTH_SHORT).show()
             }
         }.start()
     }
@@ -393,12 +481,15 @@ class InstaStoryController(
         musicUri = uri
         musicTitle = name.replace(Regex("\\.(mp3|m4a|wav|aac|ogg|flac)$", RegexOption.IGNORE_CASE), "")
         musicStartMs = 0
+        musicLengthMs = 30_000
         prepareLocalMusic(uri, autoPlay = true)
         drawerMode = "music"
+        syncVideoAudioVolumes()
         if (built) {
             renderDrawer()
             ensureMusicStickerState()
         }
+        Toast.makeText(activity, "Music ON · All videos auto-muted", Toast.LENGTH_SHORT).show()
     }
 
     private fun prepareLocalMusic(uri: Uri, autoPlay: Boolean) {
@@ -412,7 +503,7 @@ class InstaStoryController(
             musicPlayer = MediaPlayer().apply {
                 setDataSource(activity, uri)
                 isLooping = true
-                setVolume(musicVolume, musicVolume)
+                setVolume(1f, 1f)
                 setOnPreparedListener { mp ->
                     musicPrepared = true
                     musicDurationMs = max(1000, mp.duration)
@@ -442,13 +533,7 @@ class InstaStoryController(
         val existing = layers.find { it.kind == LayerKind.MUSIC_STICKER }
         if (musicUri != null && showMusicSticker) {
             if (existing == null) {
-                val l = StoryLayer(
-                    kind = LayerKind.MUSIC_STICKER,
-                    text = musicTitle.ifBlank { "Local Music" },
-                    cx = 0.5f,
-                    cy = 0.16f,
-                    widthFrac = 0.68f
-                )
+                val l = StoryLayer(kind = LayerKind.MUSIC_STICKER, text = musicTitle.ifBlank { "Local Music" }, cx = 0.5f, cy = 0.16f, widthFrac = 0.68f)
                 layers.add(l)
                 attachLayerView(l)
                 bringChromeAboveLayers()
@@ -460,6 +545,7 @@ class InstaStoryController(
             removeLayer(existing, saveUndo = false)
         }
         updateEmptyState()
+        updateSaveButtonLabel()
     }
 
     private data class VideoInfo(val aspect: Float, val durationMs: Long, val thumb: Bitmap?)
@@ -475,12 +561,9 @@ class InstaStoryController(
             val aspect = if (rot == 90 || rot == 270) (h / max(1f, w)) else (w / max(1f, h))
             val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             val scaledThumb = if (frame != null) {
-                val maxS = 220f
-                val r = min(maxS / frame.width, maxS / frame.height)
-                if (r < 1f) {
-                    Bitmap.createScaledBitmap(frame, max(1, (frame.width * r).toInt()), max(1, (frame.height * r).toInt()), true).also {
-                        if (it != frame) frame.recycle()
-                    }
+                val r = min(220f / frame.width, 220f / frame.height)
+                if (r < 1f) Bitmap.createScaledBitmap(frame, max(1, (frame.width * r).toInt()), max(1, (frame.height * r).toInt()), true).also {
+                    if (it != frame) frame.recycle()
                 } else frame
             } else null
             VideoInfo(aspect.coerceIn(0.4f, 2.5f), dur, scaledThumb)
@@ -497,35 +580,20 @@ class InstaStoryController(
     private fun readImageAspect(uri: Uri): Float {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            activity.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, bounds)
-            }
-            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                (bounds.outWidth.toFloat() / bounds.outHeight.toFloat()).coerceIn(0.35f, 3f)
-            } else 1f
-        } catch (_: Exception) {
-            1f
-        }
+            activity.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) (bounds.outWidth.toFloat() / bounds.outHeight.toFloat()).coerceIn(0.35f, 3f) else 1f
+        } catch (_: Exception) { 1f }
     }
 
     private fun decodeSampledBitmap(uri: Uri, maxDim: Int): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            activity.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, bounds)
-            }
+            activity.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
-            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            activity.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)
-            }
-        } catch (_: Exception) {
-            null
-        }
+            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2
+            activity.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+        } catch (_: Exception) { null }
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -533,16 +601,12 @@ class InstaStoryController(
             activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             }
-        } catch (_: Exception) {
-            null
-        }
+        } catch (_: Exception) { null }
     }
 
     private fun formatDuration(ms: Long): String {
         val totalSec = max(0L, ms / 1000L)
-        val m = totalSec / 60L
-        val s = totalSec % 60L
-        return String.format("%d:%02d", m, s)
+        return String.format("%d:%02d", totalSec / 60L, totalSec % 60L)
     }
 
     private fun buildUi() {
@@ -551,21 +615,15 @@ class InstaStoryController(
 
         rootLayout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
 
-        // Ultra-Clean Minimal Top Bar
+        // Top Bar
         topBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(11), dp(10), dp(7))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
         btnBack = ImageButton(activity).apply {
@@ -604,12 +662,12 @@ class InstaStoryController(
         midTools.addView(btnPreview)
 
         btnDownload = TextView(activity).apply {
-            text = "Save"
+            text = "Photo"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(13), dp(7), dp(13), dp(7))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(999).toFloat()
@@ -617,7 +675,7 @@ class InstaStoryController(
             }
             isClickable = true
             isFocusable = true
-            setOnClickListener { exportFullHdStory() }
+            setOnClickListener { handleSmartExport() }
         }
 
         topBar.addView(btnBack)
@@ -625,14 +683,10 @@ class InstaStoryController(
         topBar.addView(btnDownload)
         rootLayout.addView(topBar)
 
-        // Hardware-Accelerated Freeform 9:16 Stage (60–120fps Zero-Lag!)
+        // Stage
         stageContainer = FrameLayout(activity).apply {
             setPadding(dp(12), dp(2), dp(12), dp(4))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
         stageFrame = FrameLayout(activity).apply {
@@ -672,16 +726,13 @@ class InstaStoryController(
         }
         rootLayout.addView(stageContainer)
 
-        // Contextual Layer Toolbar (shows ONLY when a layer is selected)
+        // Contextual Layer Toolbar
         layerToolbar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(5), dp(8), dp(5))
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
         btnShape = makeActionChip("Round") {
@@ -693,15 +744,19 @@ class InstaStoryController(
             updateSelectionUi()
             updateLayerToolbar()
         }
-        btnMute = makeActionChip("Muted") {
+        btnTrim = makeActionChip("30s") {
+            drawerMode = if (drawerMode == "trim") "media" else "trim"
+            renderDrawer()
+        }
+        btnSound = makeActionChip("Sound") {
             val l = selectedLayer() ?: return@makeActionChip
             if (l.kind != LayerKind.VIDEO) return@makeActionChip
-            l.muted = !l.muted
-            try {
-                val vol = if (l.muted) 0f else 1f
-                l.player?.setVolume(vol, vol)
-            } catch (_: Exception) {
+            if (hasMusic()) {
+                Toast.makeText(activity, "Music is ON · All videos auto-muted", Toast.LENGTH_SHORT).show()
+                return@makeActionChip
             }
+            activeAudioVideoId = if (activeAudioVideoId == l.id) null else l.id
+            syncVideoAudioVolumes()
             updateLayerToolbar()
         }
         btnEditText = makeActionChip("Edit") {
@@ -720,29 +775,16 @@ class InstaStoryController(
             l.view?.bringToFront()
             bringChromeAboveLayers()
         }
-        val btnBackZ = makeActionChip("Back") {
-            val l = selectedLayer() ?: return@makeActionChip
-            layers.remove(l)
-            layers.add(0, l)
-            rebuildStageOrder()
-        }
         val btnCopy = makeActionChip("Copy") {
             val l = selectedLayer() ?: return@makeActionChip
             pushUndo()
             val dup = StoryLayer(
-                kind = l.kind,
-                uri = l.uri,
-                aspect = l.aspect,
-                text = l.text,
-                textStyle = l.textStyle,
-                cx = (l.cx + 0.06f).coerceAtMost(0.88f),
-                cy = (l.cy + 0.05f).coerceAtMost(0.88f),
-                widthFrac = l.widthFrac,
-                scale = l.scale,
-                rotationDeg = l.rotationDeg + 4f,
-                flipX = l.flipX,
-                muted = true,
-                shape = l.shape
+                kind = l.kind, uri = l.uri, aspect = l.aspect,
+                durationMs = l.durationMs, trimStartMs = l.trimStartMs, trimLengthMs = l.trimLengthMs,
+                text = l.text, textStyle = l.textStyle,
+                cx = (l.cx + 0.06f).coerceAtMost(0.88f), cy = (l.cy + 0.05f).coerceAtMost(0.88f),
+                widthFrac = l.widthFrac, scale = l.scale, rotationDeg = l.rotationDeg + 4f,
+                flipX = l.flipX, shape = l.shape
             )
             layers.add(dup)
             attachLayerView(dup)
@@ -757,32 +799,26 @@ class InstaStoryController(
         }
 
         layerToolbar.addView(btnShape)
-        layerToolbar.addView(btnMute)
+        layerToolbar.addView(btnTrim)
+        layerToolbar.addView(btnSound)
         layerToolbar.addView(btnEditText)
         layerToolbar.addView(btnFlip)
         layerToolbar.addView(btnTop)
-        layerToolbar.addView(btnBackZ)
         layerToolbar.addView(btnCopy)
         layerToolbar.addView(btnDel)
         rootLayout.addView(layerToolbar)
 
-        // Bottom Drawer (All Media / Music / Backdrop / Quick Arrange)
+        // Bottom Drawer
         trayPanel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(9), dp(12), dp(14))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
         val headerRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(7) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(7) }
         }
         drawerHeader = TextView(activity).apply {
             text = "All Media (0)"
@@ -807,10 +843,7 @@ class InstaStoryController(
 
         drawerBody = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         trayPanel.addView(drawerBody)
 
@@ -823,10 +856,7 @@ class InstaStoryController(
         emptyHintView = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             addView(TextView(activity).apply {
                 text = "Add photos or videos below"
                 setTextColor(Color.parseColor("#CCFFFFFF"))
@@ -835,7 +865,7 @@ class InstaStoryController(
                 gravity = Gravity.CENTER
             })
             addView(TextView(activity).apply {
-                text = "Then drag onto this story · Pinch & twist"
+                text = "Photos → JPG · Video/Music → MP4"
                 setTextColor(Color.parseColor("#80FFFFFF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 gravity = Gravity.CENTER
@@ -867,11 +897,7 @@ class InstaStoryController(
                 setColor(Color.parseColor("#CC000000"))
             }
             visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply { bottomMargin = dp(14) }
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(14) }
         }
 
         selectionBox = FrameLayout(activity).apply {
@@ -912,11 +938,6 @@ class InstaStoryController(
         trashPill.bringToFront()
     }
 
-    private fun rebuildStageOrder() {
-        layers.forEach { it.view?.bringToFront() }
-        bringChromeAboveLayers()
-    }
-
     private fun updateEmptyState() {
         if (!built) return
         emptyHintView.visibility = if (layers.isEmpty()) View.VISIBLE else View.GONE
@@ -936,52 +957,40 @@ class InstaStoryController(
         }
     }
 
-    private fun makeTopPill(label: String, onClick: () -> Unit): TextView {
-        return TextView(activity).apply {
-            text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(9), dp(6), dp(9), dp(6))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = dp(2)
-                marginEnd = dp(2)
-            }
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
+    private fun makeTopPill(label: String, onClick: () -> Unit): TextView = TextView(activity).apply {
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTypeface(typeface, Typeface.BOLD)
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(2)
+            marginEnd = dp(2)
         }
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
     }
 
-    private fun makeActionChip(
-        label: String,
-        bgColor: Int = Color.parseColor("#1A1E28"),
-        fgColor: Int = Color.WHITE,
-        onClick: () -> Unit
-    ): TextView {
-        return TextView(activity).apply {
-            text = label
-            setTextColor(fgColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(8).toFloat()
-                setColor(bgColor)
-            }
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(2)
-                marginEnd = dp(2)
-            }
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
+    private fun makeActionChip(label: String, bgColor: Int = Color.parseColor("#1A1E28"), fgColor: Int = Color.WHITE, onClick: () -> Unit): TextView = TextView(activity).apply {
+        text = label
+        setTextColor(fgColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+        setTypeface(typeface, Typeface.BOLD)
+        gravity = Gravity.CENTER
+        setPadding(dp(5), dp(6), dp(5), dp(6))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(bgColor)
         }
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(2)
+            marginEnd = dp(2)
+        }
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
     }
 
     private fun updateLayerToolbar() {
@@ -992,10 +1001,15 @@ class InstaStoryController(
         } else {
             layerToolbar.visibility = View.VISIBLE
             val isMedia = sel.kind == LayerKind.PHOTO || sel.kind == LayerKind.VIDEO
+            val isVid = sel.kind == LayerKind.VIDEO
             btnShape.visibility = if (isMedia) View.VISIBLE else View.GONE
             btnShape.text = sel.shape.label
-            btnMute.visibility = if (sel.kind == LayerKind.VIDEO) View.VISIBLE else View.GONE
-            btnMute.text = if (sel.muted) "Muted" else "Sound"
+            btnTrim.visibility = if (isVid) View.VISIBLE else View.GONE
+            btnTrim.text = if (sel.trimLengthMs <= 0L) "Full" else "${sel.trimLengthMs / 1000L}s"
+            btnSound.visibility = if (isVid) View.VISIBLE else View.GONE
+            val ownsSound = !hasMusic() && activeAudioVideoId == sel.id
+            btnSound.text = if (ownsSound) "Sound" else "Muted"
+            btnSound.setTextColor(if (ownsSound) Color.parseColor("#FF6B4D") else Color.parseColor("#A1A1AA"))
             btnEditText.visibility = if (sel.kind == LayerKind.TEXT) View.VISIBLE else View.GONE
         }
     }
@@ -1016,20 +1030,14 @@ class InstaStoryController(
                         val bmp = previewCache[u.toString()] ?: thumbCache[u.toString()]
                         if (bmp != null) setImageBitmap(bmp)
                     }
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
+                    layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                 }
                 layer.mediaContent = iv
                 wrapper.addView(iv)
             }
             LayerKind.VIDEO -> {
                 val tv = TextureView(activity).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
+                    layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                 }
                 layer.textureView = tv
                 layer.mediaContent = tv
@@ -1042,9 +1050,10 @@ class InstaStoryController(
                                 setSurface(Surface(st))
                                 setDataSource(activity, u)
                                 isLooping = true
-                                val vol = if (layer.muted) 0f else 1f
+                                val vol = if (!hasMusic() && layer.id == activeAudioVideoId) 1f else 0f
                                 setVolume(vol, vol)
                                 setOnPreparedListener { p ->
+                                    if (layer.trimStartMs > 0L) p.seekTo(layer.trimStartMs.toInt())
                                     if (isOpen) p.start()
                                 }
                                 prepareAsync()
@@ -1072,11 +1081,7 @@ class InstaStoryController(
                     gravity = Gravity.CENTER
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        Gravity.CENTER
-                    )
+                    layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
                 }
                 layer.mediaContent = tv
                 wrapper.addView(tv)
@@ -1152,10 +1157,7 @@ class InstaStoryController(
         val sw = stageW().toFloat()
         if (layer.kind == LayerKind.TEXT || layer.kind == LayerKind.MUSIC_STICKER) {
             updateTextLayerVisual(layer)
-            wrapper.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            )
+            wrapper.layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
             wrapper.setPadding(0, 0, 0, 0)
             wrapper.background = null
             wrapper.outlineProvider = ViewOutlineProvider.BACKGROUND
@@ -1262,16 +1264,13 @@ class InstaStoryController(
         val rx = boxW / 2f
         val ry = boxH / 2f
         val rad = sel.rotationDeg * PI / 180.0
-        val kx = sel.cx * sw + (rx * cos(rad) - ry * sin(rad)).toFloat()
-        val ky = sel.cy * sh + (rx * sin(rad) + ry * cos(rad)).toFloat()
-        cornerKnob.translationX = kx - knobSize / 2f
-        cornerKnob.translationY = ky - knobSize / 2f
+        cornerKnob.translationX = sel.cx * sw + (rx * cos(rad) - ry * sin(rad)).toFloat() - knobSize / 2f
+        cornerKnob.translationY = sel.cy * sh + (rx * sin(rad) + ry * cos(rad)).toFloat() - knobSize / 2f
         cornerKnob.visibility = View.VISIBLE
         bringChromeAboveLayers()
     }
 
     private fun setupStageInteractions() {
-        // Native Drag & Drop receiver from bottom "All Media" tray straight to exact (x, y)!
         stageFrame.setOnDragListener { _, event ->
             when (event.action) {
                 DragEvent.ACTION_DRAG_STARTED -> true
@@ -1298,7 +1297,6 @@ class InstaStoryController(
             }
         }
 
-        // Ultra-smooth GPU Multi-touch listener (NO lag, NO redraw!)
         stageFrame.setOnTouchListener { _, event ->
             if (isPreviewMode) return@setOnTouchListener true
             val sw = max(1, stageFrame.width).toFloat()
@@ -1335,16 +1333,20 @@ class InstaStoryController(
                         trashPill.visibility = View.VISIBLE
                         updateSelectionUi()
                         updateLayerToolbar()
+                        if (drawerMode == "trim" && hit.kind == LayerKind.VIDEO) renderDrawer()
                     } else {
                         selectedLayerId = null
                         activeLayer = null
                         gestureMode = 0
+                        if (drawerMode == "trim") {
+                            drawerMode = "media"
+                            renderDrawer()
+                        }
                         updateSelectionUi()
                         updateLayerToolbar()
                     }
                     true
                 }
-
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     val target = activeLayer ?: selectedLayer()
                     if (target != null && event.pointerCount >= 2) {
@@ -1362,7 +1364,6 @@ class InstaStoryController(
                     }
                     true
                 }
-
                 MotionEvent.ACTION_MOVE -> {
                     val target = activeLayer ?: return@setOnTouchListener true
                     when (gestureMode) {
@@ -1422,7 +1423,6 @@ class InstaStoryController(
                     }
                     true
                 }
-
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (gestureMode == 1 && overTrash && activeLayer != null) {
                         removeLayer(activeLayer!!, saveUndo = false)
@@ -1460,32 +1460,40 @@ class InstaStoryController(
             val rad = -l.rotationDeg * PI / 180.0
             val lx = (dx * cos(rad) - dy * sin(rad)).toFloat() / l.scale
             val ly = (dx * sin(rad) + dy * cos(rad)).toFloat() / l.scale
-            if (abs(lx) <= lw / 2f + dpF(12f) && abs(ly) <= lh / 2f + dpF(12f)) {
-                return l
-            }
+            if (abs(lx) <= lw / 2f + dpF(12f) && abs(ly) <= lh / 2f + dpF(12f)) return l
         }
         return null
     }
 
     private fun dropAssetOnCanvas(asset: MediaAsset, cx: Float, cy: Float) {
         pushUndo()
+        val defaultTrimLen = if (asset.isVideo) min(30_000L, max(1000L, asset.durationMs)) else 0L
         val layer = StoryLayer(
             kind = if (asset.isVideo) LayerKind.VIDEO else LayerKind.PHOTO,
             uri = asset.uri,
             aspect = asset.aspect,
+            durationMs = asset.durationMs,
+            trimStartMs = 0L,
+            trimLengthMs = defaultTrimLen,
             cx = cx,
             cy = cy,
             widthFrac = if (asset.aspect > 1.25f) 0.72f else 0.56f,
-            rotationDeg = ((Math.random() - 0.5) * 8.0).toFloat(),
-            muted = true,
+            rotationDeg = ((Math.random() - 0.5) * 6.0).toFloat(),
             shape = LayerShape.ROUNDED
         )
         layers.add(layer)
+        if (asset.isVideo && activeAudioVideoId == null) {
+            activeAudioVideoId = layer.id
+        }
         attachLayerView(layer)
         selectedLayerId = layer.id
+        syncVideoAudioVolumes()
         updateEmptyState()
         updateSelectionUi()
         updateLayerToolbar()
+        if (asset.isVideo && asset.durationMs > 30_000L) {
+            Toast.makeText(activity, "Video trimmed to 30s · Tap Trim chip to customize", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun removeLayer(layer: StoryLayer, saveUndo: Boolean) {
@@ -1498,7 +1506,17 @@ class InstaStoryController(
         layer.player = null
         layer.view?.let { stageFrame.removeView(it) }
         layers.remove(layer)
-        if (selectedLayerId == layer.id) selectedLayerId = null
+        if (selectedLayerId == layer.id) {
+            selectedLayerId = null
+            if (drawerMode == "trim") {
+                drawerMode = "media"
+                renderDrawer()
+            }
+        }
+        if (activeAudioVideoId == layer.id) {
+            activeAudioVideoId = layers.firstOrNull { it.kind == LayerKind.VIDEO }?.id
+        }
+        syncVideoAudioVolumes()
         updateEmptyState()
         updateSelectionUi()
         updateLayerToolbar()
@@ -1506,16 +1524,10 @@ class InstaStoryController(
 
     private fun makeStageGradient(highlight: Boolean): GradientDrawable {
         val theme = bgThemes[currentBgIndex]
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(theme.startColor, theme.endColor)
-        ).apply {
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(theme.startColor, theme.endColor)).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dpF(20f)
-            setStroke(
-                dp(if (highlight) 3 else 1),
-                if (highlight) Color.parseColor("#FF4D2A") else Color.parseColor("#2EFFFFFF")
-            )
+            setStroke(dp(if (highlight) 3 else 1), if (highlight) Color.parseColor("#FF4D2A") else Color.parseColor("#2EFFFFFF"))
         }
     }
 
@@ -1553,12 +1565,11 @@ class InstaStoryController(
 
         trayPanel.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadii = floatArrayOf(
-                dpF(20f), dpF(20f), dpF(20f), dpF(20f), 0f, 0f, 0f, 0f
-            )
+            cornerRadii = floatArrayOf(dpF(20f), dpF(20f), dpF(20f), dpF(20f), 0f, 0f, 0f, 0f)
             setColor(panelBg)
             setStroke(dp(1), stroke)
         }
+        updateSaveButtonLabel()
     }
 
     private fun renderDrawer() {
@@ -1567,77 +1578,148 @@ class InstaStoryController(
         val light = isLight()
 
         when (drawerMode) {
+            "trim" -> {
+                val vid = selectedLayer()
+                if (vid == null || vid.kind != LayerKind.VIDEO) {
+                    drawerMode = "media"
+                    renderDrawer()
+                    return
+                }
+                drawerHeader.text = "Trim ${formatDuration(vid.trimStartMs)} → ${formatDuration(vid.trimStartMs + (if (vid.trimLengthMs > 0) vid.trimLengthMs else vid.durationMs))}"
+                drawerAction.text = "Media ›"
+                drawerAction.setTextColor(Color.parseColor("#FF4D2A"))
+
+                val chipsRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                durationPresetsSec.forEach { sec ->
+                    val targetMs = sec * 1000L
+                    val active = vid.trimLengthMs == targetMs
+                    chipsRow.addView(TextView(activity).apply {
+                        text = if (sec == 0) "Full" else "${sec}s"
+                        setTextColor(if (active) Color.WHITE else Color.parseColor("#D4D4D8"))
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                        setTypeface(typeface, Typeface.BOLD)
+                        setPadding(dp(11), dp(6), dp(11), dp(6))
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(999).toFloat()
+                            setColor(if (active) Color.parseColor("#FF4D2A") else Color.parseColor("#1B1E28"))
+                        }
+                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
+                        setOnClickListener {
+                            vid.trimLengthMs = targetMs
+                            updateLayerToolbar()
+                            renderDrawer()
+                        }
+                    })
+                }
+                drawerBody.addView(chipsRow)
+
+                val maxStart = max(1, (vid.durationMs - 1000L).toInt())
+                drawerBody.addView(SeekBar(activity).apply {
+                    max = maxStart
+                    progress = vid.trimStartMs.toInt().coerceIn(0, maxStart)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            if (fromUser) {
+                                vid.trimStartMs = p.toLong()
+                                drawerHeader.text = "Trim ${formatDuration(vid.trimStartMs)} → ${formatDuration(vid.trimStartMs + (if (vid.trimLengthMs > 0) vid.trimLengthMs else vid.durationMs))}"
+                            }
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {
+                            try { vid.player?.seekTo(vid.trimStartMs.toInt()) } catch (_: Exception) {}
+                        }
+                    })
+                })
+            }
             "music" -> {
-                drawerHeader.text = "Story Music"
+                drawerHeader.text = if (hasMusic()) "Story Music · Videos muted" else "Story Music"
                 drawerAction.text = "Media ›"
                 drawerAction.setTextColor(Color.parseColor("#FF4D2A"))
 
                 val row = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    )
                 }
-                val pickBtn = TextView(activity).apply {
-                    text = if (musicUri == null) "+ Pick Local Song" else "Change Song"
+                row.addView(TextView(activity).apply {
+                    text = if (musicUri == null) "+ Pick Local Song" else "Change"
                     setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     setTypeface(typeface, Typeface.BOLD)
-                    setPadding(dp(13), dp(9), dp(13), dp(9))
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(999).toFloat()
                         setColor(Color.parseColor("#FF4D2A"))
                     }
                     setOnClickListener { onPickAudio() }
-                }
-                row.addView(pickBtn)
+                })
 
                 if (musicUri != null) {
-                    val playBtn = makeDrawerBtn(if (musicPlaying) "Pause" else "Play") {
+                    row.addView(makeDrawerBtn(if (musicPlaying) "Pause" else "Play") {
                         val mp = musicPlayer ?: return@makeDrawerBtn
                         if (musicPlaying) {
                             mp.pause()
                             musicPlaying = false
                         } else if (musicPrepared) {
+                            if (mp.currentPosition < musicStartMs) mp.seekTo(musicStartMs)
                             mp.start()
                             musicPlaying = true
                         }
                         renderDrawer()
-                    }
-                    val stickerBtn = makeDrawerBtn(if (showMusicSticker) "Sticker ON" else "Sticker OFF") {
+                    })
+                    row.addView(makeDrawerBtn(if (showMusicSticker) "Sticker ON" else "OFF") {
                         showMusicSticker = !showMusicSticker
                         ensureMusicStickerState()
                         renderDrawer()
-                    }
-                    val removeBtn = makeDrawerBtn("Remove") {
-                        try {
-                            musicPlayer?.release()
-                        } catch (_: Exception) {
-                        }
+                    })
+                    row.addView(makeDrawerBtn("Remove") {
+                        try { musicPlayer?.release() } catch (_: Exception) {}
                         musicPlayer = null
                         musicUri = null
                         musicTitle = ""
                         musicPlaying = false
                         ensureMusicStickerState()
+                        syncVideoAudioVolumes()
                         renderDrawer()
-                    }
-                    row.addView(playBtn)
-                    row.addView(stickerBtn)
-                    row.addView(removeBtn)
+                        Toast.makeText(activity, "Music removed · Video sound restored", Toast.LENGTH_SHORT).show()
+                    })
                 }
                 drawerBody.addView(row)
 
                 if (musicUri != null) {
+                    val chips = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(0, dp(7), 0, dp(2))
+                    }
+                    durationPresetsSec.forEach { sec ->
+                        val active = musicLengthMs == sec * 1000
+                        chips.addView(TextView(activity).apply {
+                            text = if (sec == 0) "Full" else "${sec}s"
+                            setTextColor(if (active) Color.WHITE else Color.parseColor("#D4D4D8"))
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                            setTypeface(typeface, Typeface.BOLD)
+                            setPadding(dp(9), dp(5), dp(9), dp(5))
+                            background = GradientDrawable().apply {
+                                shape = GradientDrawable.RECTANGLE
+                                cornerRadius = dp(999).toFloat()
+                                setColor(if (active) Color.parseColor("#FF4D2A") else Color.parseColor("#1B1E28"))
+                            }
+                            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(5) }
+                            setOnClickListener {
+                                musicLengthMs = sec * 1000
+                                renderDrawer()
+                            }
+                        })
+                    }
+                    drawerBody.addView(chips)
+
                     val titleTv = TextView(activity).apply {
                         text = "♫ $musicTitle · Start ${formatDuration(musicStartMs.toLong())}"
                         setTextColor(if (light) Color.parseColor("#18181B") else Color.parseColor("#E4E4E7"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
-                        setPadding(0, dp(8), 0, dp(2))
                     }
                     val seek = SeekBar(activity).apply {
                         max = max(1, musicDurationMs)
@@ -1651,10 +1733,7 @@ class InstaStoryController(
                             }
                             override fun onStartTrackingTouch(sb: SeekBar?) {}
                             override fun onStopTrackingTouch(sb: SeekBar?) {
-                                try {
-                                    musicPlayer?.seekTo(musicStartMs)
-                                } catch (_: Exception) {
-                                }
+                                try { musicPlayer?.seekTo(musicStartMs) } catch (_: Exception) {}
                             }
                         })
                     }
@@ -1671,10 +1750,7 @@ class InstaStoryController(
                 bgThemes.forEachIndexed { idx, theme ->
                     val active = idx == currentBgIndex
                     strip.addView(View(activity).apply {
-                        background = GradientDrawable(
-                            GradientDrawable.Orientation.TL_BR,
-                            intArrayOf(theme.startColor, theme.endColor)
-                        ).apply {
+                        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(theme.startColor, theme.endColor)).apply {
                             shape = GradientDrawable.RECTANGLE
                             cornerRadius = dp(12).toFloat()
                             setStroke(dp(if (active) 3 else 1), if (active) Color.parseColor("#FF4D2A") else Color.parseColor("#44FFFFFF"))
@@ -1696,13 +1772,7 @@ class InstaStoryController(
                 drawerAction.setTextColor(Color.parseColor("#FF4D2A"))
                 val scroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
                 val strip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-                listOf(
-                    "scatter" to "Scatter",
-                    "polaroid" to "Polaroid Stack",
-                    "split" to "Split 2",
-                    "triple" to "Triple 3",
-                    "quad" to "Grid 2×2"
-                ).forEach { (key, label) ->
+                listOf("scatter" to "Scatter", "polaroid" to "Polaroid Stack", "split" to "Split 2", "triple" to "Triple 3", "quad" to "Grid 2×2").forEach { (k, label) ->
                     strip.addView(TextView(activity).apply {
                         text = label
                         setTextColor(if (light) Color.parseColor("#18181B") else Color.WHITE)
@@ -1715,11 +1785,8 @@ class InstaStoryController(
                             setColor(if (light) Color.parseColor("#E6E8EE") else Color.parseColor("#1B1E28"))
                             setStroke(dp(1), Color.parseColor("#2EFFFFFF"))
                         }
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = dp(8) }
-                        setOnClickListener { applyQuickArrange(key) }
+                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+                        setOnClickListener { applyQuickArrange(k) }
                     })
                 }
                 scroll.addView(strip)
@@ -1727,7 +1794,11 @@ class InstaStoryController(
             }
             else -> {
                 drawerHeader.text = "All Media (${pickedAssets.size})"
-                drawerAction.text = "Drag to place · Pinch & twist"
+                drawerAction.text = when {
+                    hasMusic() -> "♫ Music ON · Videos muted"
+                    hasVideo() -> "Saves ${computeExportDurationMs() / 1000L}s MP4"
+                    else -> "Drag to place · Photo & Video"
+                }
                 drawerAction.setTextColor(Color.parseColor("#8A8F9D"))
 
                 val scroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
@@ -1736,7 +1807,6 @@ class InstaStoryController(
                     gravity = Gravity.CENTER_VERTICAL
                 }
 
-                // "+ Add Photo / Video" tile
                 val addBtn = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
@@ -1747,8 +1817,6 @@ class InstaStoryController(
                         setStroke(dp(1), Color.parseColor("#FF4D2A"))
                     }
                     layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(9) }
-                    isClickable = true
-                    isFocusable = true
                     setOnClickListener { onPickMedia() }
                 }
                 addBtn.addView(TextView(activity).apply {
@@ -1778,16 +1846,11 @@ class InstaStoryController(
                         }
                         layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(8) }
                     }
-                    val iv = ImageView(activity).apply {
+                    frame.addView(ImageView(activity).apply {
                         scaleType = ImageView.ScaleType.CENTER_CROP
                         thumbCache[asset.uri.toString()]?.let { setImageBitmap(it) }
-                        layoutParams = FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT
-                        )
-                    }
-                    frame.addView(iv)
-
+                        layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                    })
                     if (asset.isVideo) {
                         frame.addView(TextView(activity).apply {
                             text = formatDuration(asset.durationMs)
@@ -1800,26 +1863,18 @@ class InstaStoryController(
                                 cornerRadius = dp(6).toFloat()
                                 setColor(Color.parseColor("#BB000000"))
                             }
-                            layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.WRAP_CONTENT,
-                                FrameLayout.LayoutParams.WRAP_CONTENT,
-                                Gravity.BOTTOM or Gravity.END
-                            ).apply { bottomMargin = dp(3); rightMargin = dp(3) }
+                            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+                                bottomMargin = dp(3)
+                                rightMargin = dp(3)
+                            }
                         })
                     }
-
-                    // Drag upward straight onto the story OR tap to place!
                     var dX = 0f
                     var dY = 0f
                     var dragging = false
                     frame.setOnTouchListener { v, ev ->
                         when (ev.action) {
-                            MotionEvent.ACTION_DOWN -> {
-                                dX = ev.x
-                                dY = ev.y
-                                dragging = false
-                                false
-                            }
+                            MotionEvent.ACTION_DOWN -> { dX = ev.x; dY = ev.y; dragging = false; false }
                             MotionEvent.ACTION_MOVE -> {
                                 if (!dragging && abs(ev.y - dY) > dp(10) && abs(ev.y - dY) > abs(ev.x - dX)) {
                                     dragging = true
@@ -1830,65 +1885,45 @@ class InstaStoryController(
                             else -> false
                         }
                     }
-                    frame.setOnLongClickListener { v ->
-                        startAssetDrag(v, asset.id)
-                        true
-                    }
+                    frame.setOnLongClickListener { v -> startAssetDrag(v, asset.id); true }
                     frame.setOnClickListener {
-                        dropAssetOnCanvas(
-                            asset,
-                            0.5f + ((Math.random() - 0.5) * 0.16).toFloat(),
-                            0.48f + ((Math.random() - 0.5) * 0.16).toFloat()
-                        )
+                        dropAssetOnCanvas(asset, 0.5f + ((Math.random() - 0.5) * 0.16).toFloat(), 0.48f + ((Math.random() - 0.5) * 0.16).toFloat())
                     }
-
                     strip.addView(frame)
                 }
-
                 scroll.addView(strip)
                 drawerBody.addView(scroll)
             }
         }
     }
 
-    private fun makeDrawerBtn(label: String, onClick: () -> Unit): TextView {
-        return TextView(activity).apply {
-            text = label
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(999).toFloat()
-                setColor(Color.parseColor("#1D212E"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(6) }
-            setOnClickListener { onClick() }
+    private fun makeDrawerBtn(label: String, onClick: () -> Unit): TextView = TextView(activity).apply {
+        text = label
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(dp(9), dp(8), dp(9), dp(8))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(999).toFloat()
+            setColor(Color.parseColor("#1D212E"))
         }
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(5) }
+        setOnClickListener { onClick() }
     }
 
     private fun startAssetDrag(view: View, assetId: String) {
         val clip = ClipData.newPlainText("ryft_media", assetId)
         val shadow = View.DragShadowBuilder(view)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            view.startDragAndDrop(clip, shadow, assetId, 0)
-        } else {
-            @Suppress("DEPRECATION")
-            view.startDrag(clip, shadow, assetId, 0)
-        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) view.startDragAndDrop(clip, shadow, assetId, 0)
+        else @Suppress("DEPRECATION") view.startDrag(clip, shadow, assetId, 0)
     }
 
     private fun applyQuickArrange(mode: String) {
         val existingMedia = layers.filter { it.kind == LayerKind.PHOTO || it.kind == LayerKind.VIDEO }
         val pool = if (existingMedia.isNotEmpty()) {
-            existingMedia.mapNotNull { l -> l.uri?.let { MediaAsset(uri = it, isVideo = l.kind == LayerKind.VIDEO, aspect = l.aspect) } }
-        } else {
-            pickedAssets.toList()
-        }
+            existingMedia.mapNotNull { l -> l.uri?.let { MediaAsset(uri = it, isVideo = l.kind == LayerKind.VIDEO, aspect = l.aspect, durationMs = l.durationMs) } }
+        } else pickedAssets.toList()
         if (pool.isEmpty()) {
             Toast.makeText(activity, "Add photos or videos first!", Toast.LENGTH_SHORT).show()
             return
@@ -1900,49 +1935,28 @@ class InstaStoryController(
         stageFrame.removeAllViews()
         reAddChromeLayers()
 
+        fun mk(a: MediaAsset, cx: Float, cy: Float, wf: Float, rot: Float, shape: LayerShape) = StoryLayer(
+            kind = if (a.isVideo) LayerKind.VIDEO else LayerKind.PHOTO,
+            uri = a.uri, aspect = a.aspect, durationMs = a.durationMs,
+            trimStartMs = 0L, trimLengthMs = if (a.isVideo) min(30_000L, max(1000L, a.durationMs)) else 0L,
+            cx = cx, cy = cy, widthFrac = wf, rotationDeg = rot, shape = shape
+        )
         fun pick(i: Int) = pool[i % pool.size]
+
         val arranged = when (mode) {
-            "split" -> listOf(
-                StoryLayer(kind = if (pick(0).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(0).uri, aspect = pick(0).aspect, cx = 0.5f, cy = 0.27f, widthFrac = 0.88f, shape = LayerShape.ROUNDED),
-                StoryLayer(kind = if (pick(1).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(1).uri, aspect = pick(1).aspect, cx = 0.5f, cy = 0.72f, widthFrac = 0.88f, shape = LayerShape.ROUNDED)
-            )
-            "triple" -> listOf(
-                StoryLayer(kind = if (pick(0).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(0).uri, aspect = pick(0).aspect, cx = 0.5f, cy = 0.28f, widthFrac = 0.88f, rotationDeg = -1.5f, shape = LayerShape.ROUNDED),
-                StoryLayer(kind = if (pick(1).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(1).uri, aspect = pick(1).aspect, cx = 0.28f, cy = 0.68f, widthFrac = 0.44f, rotationDeg = -3f, shape = LayerShape.POLAROID),
-                StoryLayer(kind = if (pick(2).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(2).uri, aspect = pick(2).aspect, cx = 0.72f, cy = 0.70f, widthFrac = 0.44f, rotationDeg = 3.5f, shape = LayerShape.POLAROID)
-            )
-            "quad" -> listOf(0.27f to 0.30f, 0.73f to 0.30f, 0.27f to 0.68f, 0.73f to 0.68f).mapIndexed { i, (cx, cy) ->
-                StoryLayer(kind = if (pick(i).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(i).uri, aspect = pick(i).aspect, cx = cx, cy = cy, widthFrac = 0.44f, rotationDeg = if (i % 2 == 0) -2f else 2f, shape = LayerShape.ROUNDED)
-            }
-            "polaroid" -> (0 until min(3, pool.size)).map { i ->
-                StoryLayer(kind = if (pick(i).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(i).uri, aspect = pick(i).aspect, cx = 0.5f + (i - 1) * 0.08f, cy = 0.32f + i * 0.16f, widthFrac = 0.72f, rotationDeg = if (i % 2 == 0) -5f else 5f, shape = LayerShape.POLAROID)
-            }
+            "split" -> listOf(mk(pick(0), 0.5f, 0.27f, 0.88f, 0f, LayerShape.ROUNDED), mk(pick(1), 0.5f, 0.72f, 0.88f, 0f, LayerShape.ROUNDED))
+            "triple" -> listOf(mk(pick(0), 0.5f, 0.28f, 0.88f, -1.5f, LayerShape.ROUNDED), mk(pick(1), 0.28f, 0.68f, 0.44f, -3f, LayerShape.POLAROID), mk(pick(2), 0.72f, 0.70f, 0.44f, 3.5f, LayerShape.POLAROID))
+            "quad" -> listOf(0.27f to 0.30f, 0.73f to 0.30f, 0.27f to 0.68f, 0.73f to 0.68f).mapIndexed { i, (cx, cy) -> mk(pick(i), cx, cy, 0.44f, if (i % 2 == 0) -2f else 2f, LayerShape.ROUNDED) }
+            "polaroid" -> (0 until min(3, pool.size)).map { i -> mk(pick(i), 0.5f + (i - 1) * 0.08f, 0.32f + i * 0.16f, 0.72f, if (i % 2 == 0) -5f else 5f, LayerShape.POLAROID) }
             else -> (0 until min(max(4, pool.size), 12)).map { i ->
-                StoryLayer(
-                    kind = if (pick(i).isVideo) LayerKind.VIDEO else LayerKind.PHOTO,
-                    uri = pick(i).uri,
-                    aspect = pick(i).aspect,
-                    cx = 0.26f + ((i * 37) % 48) / 100f,
-                    cy = 0.22f + ((i * 29) % 56) / 100f,
-                    widthFrac = 0.52f,
-                    rotationDeg = ((i * 19) % 28 - 14).toFloat(),
-                    shape = when (i % 3) {
-                        0 -> LayerShape.POLAROID
-                        1 -> LayerShape.ROUNDED
-                        else -> LayerShape.CIRCLE
-                    }
-                )
+                mk(pick(i), 0.26f + ((i * 37) % 48) / 100f, 0.22f + ((i * 29) % 56) / 100f, 0.52f, ((i * 19) % 28 - 14).toFloat(), when (i % 3) { 0 -> LayerShape.POLAROID; 1 -> LayerShape.ROUNDED; else -> LayerShape.CIRCLE })
             }
         }
-        arranged.forEach {
-            layers.add(it)
-            attachLayerView(it)
-        }
-        keepOverlays.forEach {
-            layers.add(it)
-            attachLayerView(it)
-        }
+        arranged.forEach { layers.add(it); attachLayerView(it) }
+        keepOverlays.forEach { layers.add(it); attachLayerView(it) }
+        activeAudioVideoId = arranged.firstOrNull { it.kind == LayerKind.VIDEO }?.id
         selectedLayerId = null
+        syncVideoAudioVolumes()
         updateEmptyState()
         updateSelectionUi()
         updateLayerToolbar()
@@ -1985,68 +1999,279 @@ class InstaStoryController(
             .show()
     }
 
-    private fun exportFullHdStory() {
+    /**
+     * Smart Export Rule:
+     * - ONLY images/text (NO video, NO music) -> 1080×1920 HD Photo (.jpg) in Pictures/RyftInstaStory
+     * - ANY video OR local Music -> Real MP4 Video (.mp4) with exact trimmed audio priority in Movies/RyftInstaStory
+     */
+    private fun handleSmartExport() {
         if (isExporting) return
         if (layers.isEmpty()) {
             Toast.makeText(activity, "Drag photos or videos onto the story first!", Toast.LENGTH_SHORT).show()
             return
         }
         isExporting = true
-        btnDownload.text = "Saving…"
         btnDownload.isEnabled = false
-
         val theme = bgThemes[currentBgIndex]
-        // Capture current TextureView frames on UI thread before entering background export
-        val videoFrames = mutableMapOf<String, Bitmap?>()
-        layers.filter { it.kind == LayerKind.VIDEO }.forEach { l ->
-            videoFrames[l.id] = try { l.textureView?.bitmap } catch (_: Exception) { null }
-        }
         val snapshot = layers.map { it.snapshot() }
 
-        Thread {
-            try {
-                val outW = 1080
-                val outH = 1920
-                val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(outBmp)
-
-                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = LinearGradient(
-                        0f, 0f, outW.toFloat(), outH.toFloat(),
-                        theme.startColor, theme.endColor,
-                        Shader.TileMode.CLAMP
-                    )
-                }
-                canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
-
-                snapshot.forEach { snap ->
-                    val bmp = when (snap.kind) {
-                        LayerKind.PHOTO -> snap.uri?.let { decodeSampledBitmap(it, 2048) }
-                        LayerKind.VIDEO -> videoFrames[snap.id] ?: snap.uri?.let { readVideoInfo(it).thumb }
-                        else -> null
+        if (!willExportVideo()) {
+            btnDownload.text = "Saving…"
+            Thread {
+                try {
+                    val outBmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(outBmp)
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(0f, 0f, 1080f, 1920f, theme.startColor, theme.endColor, Shader.TileMode.CLAMP)
                     }
-                    drawSnapshotOnCanvas(canvas, snap, bmp, outW.toFloat(), outH.toFloat())
-                    if (snap.kind == LayerKind.PHOTO) bmp?.recycle()
+                    canvas.drawRect(0f, 0f, 1080f, 1920f, bgPaint)
+                    snapshot.forEach { snap ->
+                        val bmp = if (snap.kind == LayerKind.PHOTO) snap.uri?.let { decodeSampledBitmap(it, 2048) } else null
+                        drawSnapshotOnCanvas(canvas, snap, bmp, 1080f, 1920f)
+                        bmp?.recycle()
+                    }
+                    val savedName = saveBitmapToGallery(outBmp)
+                    outBmp.recycle()
+                    activity.runOnUiThread {
+                        isExporting = false
+                        btnDownload.isEnabled = true
+                        updateSaveButtonLabel()
+                        Toast.makeText(activity, "Saved HD Photo: $savedName", Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    activity.runOnUiThread {
+                        isExporting = false
+                        btnDownload.isEnabled = true
+                        updateSaveButtonLabel()
+                        Toast.makeText(activity, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
+            }.start()
+            return
+        }
 
-                val savedName = saveBitmapToGallery(outBmp)
-                outBmp.recycle()
+        // Video Export (MP4 via built-in MediaCodec + MediaMuxer)
+        val exportDurMs = computeExportDurationMs().coerceIn(2000L, 90_000L)
+        val audioUri = if (hasMusic()) musicUri else snapshot.firstOrNull { it.kind == LayerKind.VIDEO && it.id == activeAudioVideoId }?.uri
+        val audioStartMs = if (hasMusic()) musicStartMs.toLong() else (snapshot.firstOrNull { it.kind == LayerKind.VIDEO && it.id == activeAudioVideoId }?.trimStartMs ?: 0L)
+        btnDownload.text = "0%"
 
+        Thread {
+            var tempFile: File? = null
+            try {
+                tempFile = File(activity.cacheDir, "ryft_story_${System.currentTimeMillis()}.mp4")
+                exportStoryMp4(tempFile, snapshot, theme, exportDurMs, audioUri, audioStartMs) { pct ->
+                    activity.runOnUiThread { btnDownload.text = "$pct%" }
+                }
+                val savedName = saveMp4ToGallery(tempFile)
                 activity.runOnUiThread {
                     isExporting = false
-                    btnDownload.text = "Save"
                     btnDownload.isEnabled = true
-                    Toast.makeText(activity, "Saved 1080×1920 HD: $savedName", Toast.LENGTH_LONG).show()
+                    updateSaveButtonLabel()
+                    Toast.makeText(activity, "Saved Story Video: $savedName", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 activity.runOnUiThread {
                     isExporting = false
-                    btnDownload.text = "Save"
                     btnDownload.isEnabled = true
-                    Toast.makeText(activity, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    updateSaveButtonLabel()
+                    Toast.makeText(activity, "Video export failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
+            } finally {
+                tempFile?.delete()
             }
         }.start()
+    }
+
+    private fun exportStoryMp4(
+        outFile: File,
+        snapshot: List<LayerSnapshot>,
+        theme: BgTheme,
+        durationMs: Long,
+        audioSourceUri: Uri?,
+        audioStartMs: Long,
+        onProgress: (Int) -> Unit
+    ) {
+        val outW = 720
+        val outH = 1280
+        val fps = 15 // ultra-fast reliable software-canvas encode on all Android devices
+        val totalFrames = max(1, ((durationMs / 1000.0) * fps).toInt())
+
+        // Pre-decode static photo layers once
+        val photoCache = mutableMapOf<String, Bitmap>()
+        snapshot.filter { it.kind == LayerKind.PHOTO && it.uri != null }.forEach { s ->
+            decodeSampledBitmap(s.uri!!, 1280)?.let { photoCache[s.id] = it }
+        }
+        // Open retrievers for video layers once
+        val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        snapshot.filter { it.kind == LayerKind.VIDEO && it.uri != null }.forEach { s ->
+            val videoUri = s.uri ?: return@forEach
+            try {
+                retrievers[s.id] = MediaMetadataRetriever().apply { setDataSource(activity, videoUri) }
+            } catch (_: Exception) {
+            }
+        }
+
+        // Optional AAC audio extractor (Music takes strict priority over video audio!)
+        var audioExtractor: MediaExtractor? = null
+        var audioTrackIndex = -1
+        var audioFormat: MediaFormat? = null
+        if (audioSourceUri != null) {
+            try {
+                val ex = MediaExtractor().apply { setDataSource(activity, audioSourceUri, null) }
+                for (i in 0 until ex.trackCount) {
+                    val f = ex.getTrackFormat(i)
+                    val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                    // MediaMuxer MP4 supports AAC (audio/mp4a-latm) directly without re-encoding
+                    if (mime.startsWith("audio/mp4a")) {
+                        ex.selectTrack(i)
+                        audioExtractor = ex
+                        audioTrackIndex = i
+                        audioFormat = f
+                        break
+                    }
+                }
+                if (audioTrackIndex < 0) ex.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, 3_500_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var inputSurface: Surface? = null
+        var muxVideoTrack = -1
+        var muxAudioTrack = -1
+        var muxStarted = false
+        val bufferInfo = MediaCodec.BufferInfo()
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, outW.toFloat(), outH.toFloat(), theme.startColor, theme.endColor, Shader.TileMode.CLAMP)
+        }
+
+        try {
+            codec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            inputSurface = codec.createInputSurface()
+            codec.start()
+
+            fun drain(endOfStream: Boolean) {
+                if (endOfStream) codec.signalEndOfInputStream()
+                while (true) {
+                    val idx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                    if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        if (!endOfStream) break
+                    } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxStarted) {
+                            muxVideoTrack = muxer.addTrack(codec.outputFormat)
+                            if (audioFormat != null) muxAudioTrack = muxer.addTrack(audioFormat)
+                            muxer.start()
+                            muxStarted = true
+                        }
+                    } else if (idx >= 0) {
+                        val outBuf = codec.getOutputBuffer(idx)
+                        if (outBuf != null && bufferInfo.size > 0 && muxStarted && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            outBuf.position(bufferInfo.offset)
+                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(muxVideoTrack, outBuf, bufferInfo)
+                        }
+                        codec.releaseOutputBuffer(idx, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    }
+                }
+            }
+
+            // Cache last video frames per 2nd tick for super-fast encoding
+            val cachedVidFrames = mutableMapOf<String, Bitmap?>()
+            try {
+                for (frameIdx in 0 until totalFrames) {
+                    val timeMs = (frameIdx * 1000L) / fps
+                    if (frameIdx % 2 == 0) {
+                        snapshot.filter { it.kind == LayerKind.VIDEO }.forEach { s ->
+                            val ret = retrievers[s.id]
+                            if (ret != null) {
+                                val clipLen = if (s.trimLengthMs > 0) s.trimLengthMs else max(1000L, s.durationMs)
+                                val localMs = s.trimStartMs + (timeMs % max(1000L, clipLen))
+                                val prev = cachedVidFrames[s.id]
+                                val next = try {
+                                    ret.getFrameAtTime(localMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                } catch (_: Exception) {
+                                    prev
+                                }
+                                if (next !== prev) {
+                                    cachedVidFrames[s.id] = next
+                                    if (prev != null && !prev.isRecycled) {
+                                        try { prev.recycle() } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val canvas = inputSurface.lockCanvas(null)
+                    canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
+                    snapshot.forEach { s ->
+                        val bmp = when (s.kind) {
+                            LayerKind.PHOTO -> photoCache[s.id]
+                            LayerKind.VIDEO -> cachedVidFrames[s.id]
+                            else -> null
+                        }
+                        drawSnapshotOnCanvas(canvas, s, bmp, outW.toFloat(), outH.toFloat())
+                    }
+                    inputSurface.unlockCanvasAndPost(canvas)
+                    drain(false)
+                    onProgress(((frameIdx + 1) * 90) / totalFrames)
+                }
+                drain(true)
+
+                // Copy trimmed AAC audio samples if available
+                if (muxStarted && muxAudioTrack >= 0 && audioExtractor != null) {
+                    val startUs = audioStartMs * 1000L
+                    val endUs = startUs + durationMs * 1000L
+                    audioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    val aBuf = ByteBuffer.allocate(256 * 1024)
+                    val aInfo = MediaCodec.BufferInfo()
+                    var lastAudioPtsUs = -1L
+                    while (true) {
+                        val sampleSize = audioExtractor.readSampleData(aBuf, 0)
+                        if (sampleSize < 0) break
+                        val ptsUs = audioExtractor.sampleTime
+                        if (ptsUs > endUs) break
+                        if (ptsUs >= startUs) {
+                            val relPts = max(0L, ptsUs - startUs)
+                            if (relPts > lastAudioPtsUs) {
+                                lastAudioPtsUs = relPts
+                                aInfo.offset = 0
+                                aInfo.size = sampleSize
+                                aInfo.presentationTimeUs = relPts
+                                aInfo.flags = audioExtractor.sampleFlags
+                                muxer.writeSampleData(muxAudioTrack, aBuf, aInfo)
+                            }
+                        }
+                        audioExtractor.advance()
+                    }
+                }
+                onProgress(100)
+            } finally {
+                cachedVidFrames.values.forEach { b ->
+                    if (b != null && !b.isRecycled) try { b.recycle() } catch (_: Exception) {}
+                }
+                cachedVidFrames.clear()
+            }
+        } finally {
+            photoCache.values.forEach { try { it.recycle() } catch (_: Exception) {} }
+            retrievers.values.forEach { try { it.release() } catch (_: Exception) {} }
+            try { audioExtractor?.release() } catch (_: Exception) {}
+            try { codec.stop() } catch (_: Exception) {}
+            try { codec.release() } catch (_: Exception) {}
+            try { inputSurface?.release() } catch (_: Exception) {}
+            if (muxStarted) try { muxer.stop() } catch (_: Exception) {}
+            try { muxer.release() } catch (_: Exception) {}
+        }
     }
 
     private fun drawSnapshotOnCanvas(canvas: Canvas, s: LayerSnapshot, bmp: Bitmap?, w: Float, h: Float) {
@@ -2065,28 +2290,17 @@ class InstaStoryController(
                 LayerShape.POLAROID -> {
                     val pad = lw * 0.055f
                     val bot = lw * 0.19f
-                    val card = RectF(rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + bot)
-                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.WHITE
-                        setShadowLayer(32f, 0f, 12f, Color.parseColor("#66000000"))
-                    }
-                    canvas.drawRoundRect(card, 18f, 18f, p)
+                    canvas.drawRoundRect(RectF(rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + bot), 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
                     canvas.save()
-                    val path = Path().apply { addRoundRect(rect, 8f, 8f, Path.Direction.CW) }
-                    canvas.clipPath(path)
+                    canvas.clipPath(Path().apply { addRoundRect(rect, 8f, 8f, Path.Direction.CW) })
                     canvas.drawBitmap(bmp, null, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     canvas.restore()
                 }
                 LayerShape.CIRCLE -> {
                     val r = lw / 2f
-                    val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.parseColor("#F5FFFFFF")
-                        setShadowLayer(28f, 0f, 10f, Color.parseColor("#55000000"))
-                    }
-                    canvas.drawCircle(0f, 0f, r + 9f, ring)
+                    canvas.drawCircle(0f, 0f, r + 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F5FFFFFF") })
                     canvas.save()
-                    val path = Path().apply { addCircle(0f, 0f, r, Path.Direction.CW) }
-                    canvas.clipPath(path)
+                    canvas.clipPath(Path().apply { addCircle(0f, 0f, r, Path.Direction.CW) })
                     val cover = max(lw / bmp.width, lw / bmp.height)
                     val dw = bmp.width * cover
                     val dh = bmp.height * cover
@@ -2094,10 +2308,9 @@ class InstaStoryController(
                     canvas.restore()
                 }
                 else -> {
-                    val rad = if (s.shape == LayerShape.ROUNDED) min(lw, lh) * 0.11f else 10f
+                    val rad = if (s.shape == LayerShape.ROUNDED) min(lw, lh) * 0.11f else 8f
                     canvas.save()
-                    val path = Path().apply { addRoundRect(rect, rad, rad, Path.Direction.CW) }
-                    canvas.clipPath(path)
+                    canvas.clipPath(Path().apply { addRoundRect(rect, rad, rad, Path.Direction.CW) })
                     canvas.drawBitmap(bmp, null, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     canvas.restore()
                 }
@@ -2113,19 +2326,18 @@ class InstaStoryController(
                 color = if (!isMusic && s.textStyle == TextStyleMode.PILL_LIGHT) Color.parseColor("#09090B") else Color.WHITE
             }
             val tw = tp.measureText(display)
-            val px = if (isMusic) 40f else 38f
-            val py = if (isMusic) 22f else 20f
+            val px = if (isMusic) 32f else 30f
+            val py = if (isMusic) 18f else 16f
             val pill = RectF(-tw / 2f - px, -fontSize / 2f - py, tw / 2f + px, fontSize / 2f + py)
             if (isMusic || s.textStyle != TextStyleMode.CLEAN) {
-                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                canvas.drawRoundRect(pill, if (isMusic) 999f else 22f, if (isMusic) 999f else 22f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = when {
                         isMusic -> Color.parseColor("#D90A0C12")
                         s.textStyle == TextStyleMode.PILL_LIGHT -> Color.parseColor("#EBFFFFFF")
                         s.textStyle == TextStyleMode.VERMILION -> Color.parseColor("#FF4D2A")
                         else -> Color.parseColor("#CC0A0C12")
                     }
-                }
-                canvas.drawRoundRect(pill, if (isMusic) 999f else 28f, if (isMusic) 999f else 28f, bg)
+                })
             }
             val fm = tp.fontMetrics
             canvas.drawText(display, 0f, -(fm.ascent + fm.descent) / 2f, tp)
@@ -2143,24 +2355,40 @@ class InstaStoryController(
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val resolver = activity.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("MediaStore insert returned null")
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore failed")
+            resolver.openOutputStream(uri)?.use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
         } else {
             @Suppress("DEPRECATION")
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                "RyftInstaStory"
-            )
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "RyftInstaStory")
             if (!dir.exists()) dir.mkdirs()
-            FileOutputStream(File(dir, fileName)).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            FileOutputStream(File(dir, fileName)).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        }
+        return fileName
+    }
+
+    private fun saveMp4ToGallery(file: File): String {
+        val fileName = "Ryft_InstaStory_${System.currentTimeMillis()}.mp4"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/RyftInstaStory")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
             }
+            val resolver = activity.contentResolver
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore video failed")
+            resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "RyftInstaStory")
+            if (!dir.exists()) dir.mkdirs()
+            file.copyTo(File(dir, fileName), overwrite = true)
         }
         return fileName
     }
