@@ -177,6 +177,8 @@ class BrowserStore(context: Context) {
         const val APP_URI_YT_MUSIC = "turboapp://youtube-music"
         const val APP_URI_TURBO_SAVER = "turboapp://turbo-saver"
         const val APP_URI_EXAM_STUDIO = "turboapp://exam-studio"
+        const val APP_URI_P2P_CHAT = "turboapp://p2p-chat"
+        const val URL_P2P_CHAT = "https://p2pchat-lake.vercel.app/"
         const val APP_URI_TURBO_NOTES = "turboapp://quick-notes"
         const val APP_URI_TURBO_CALC = "turboapp://calculator"
 
@@ -193,6 +195,12 @@ class BrowserStore(context: Context) {
         fun isExamStudioUrl(url: String?): Boolean {
             if (url.isNullOrBlank()) return false
             return url.trim().equals(APP_URI_EXAM_STUDIO, ignoreCase = true)
+        }
+
+        fun isP2pChatUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val u = url.trim().lowercase()
+            return u == APP_URI_P2P_CHAT || u.contains("p2pchat-lake.vercel.app")
         }
 
         fun isTurboNotesUrl(url: String?): Boolean {

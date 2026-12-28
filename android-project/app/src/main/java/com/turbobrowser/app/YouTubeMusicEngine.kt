@@ -66,6 +66,16 @@ object TurboAppCatalog {
             iconRes = R.drawable.ic_exam_studio,
             badgeText = "GOVT EXAM",
             accentHex = "#10B981"
+        ),
+        TurboBuiltInApp(
+            id = "app-p2p-chat",
+            name = "P2P Chat",
+            shortName = "P2P Chat",
+            subtitle = "Private real-time peer-to-peer chat, voice & file sharing",
+            appUri = BrowserStore.APP_URI_P2P_CHAT,
+            iconRes = R.drawable.ic_p2p_chat,
+            badgeText = "CHAT",
+            accentHex = "#6366F1"
         )
     )
 }

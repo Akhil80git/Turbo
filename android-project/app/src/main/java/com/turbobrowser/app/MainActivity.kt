@@ -30,6 +30,7 @@ import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -148,6 +149,26 @@ class MainActivity : AppCompatActivity() {
     private var customFullscreenContainer: FrameLayout? = null
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var prevRequestedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private val webMediaPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val req = pendingWebPermissionRequest ?: return@registerForActivityResult
+            pendingWebPermissionRequest = null
+            try {
+                val allowed = req.resources.filter { res ->
+                    when (res) {
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        else -> true
+                    }
+                }.toTypedArray()
+                if (allowed.isNotEmpty()) req.grant(allowed) else req.deny()
+            } catch (_: Exception) {
+                try { req.deny() } catch (_: Exception) {}
+            }
+        }
     private lateinit var appsHubOverlay: FrameLayout
     private lateinit var appsHubTitle: TextView
     private lateinit var appsHubSubtitle: TextView
@@ -1836,6 +1857,37 @@ class MainActivity : AppCompatActivity() {
                     super.onHideCustomView()
                 }
             }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                runOnUiThread {
+                    val host = request.origin?.host?.lowercase().orEmpty()
+                    val isHttps = request.origin?.scheme.equals("https", ignoreCase = true)
+                    if (!isHttps && !host.contains("localhost")) {
+                        request.deny()
+                        return@runOnUiThread
+                    }
+                    val needed = mutableListOf<String>()
+                    request.resources.forEach { res ->
+                        if (res == PermissionRequest.RESOURCE_VIDEO_CAPTURE &&
+                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            needed.add(Manifest.permission.CAMERA)
+                        }
+                        if (res == PermissionRequest.RESOURCE_AUDIO_CAPTURE &&
+                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            needed.add(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                    if (needed.isEmpty()) {
+                        try { request.grant(request.resources) } catch (_: Exception) {}
+                    } else {
+                        pendingWebPermissionRequest = request
+                        webMediaPermissionLauncher.launch(needed.distinct().toTypedArray())
+                    }
+                }
+            }
         }
 
         return webView
@@ -1998,6 +2050,7 @@ class MainActivity : AppCompatActivity() {
             BrowserStore.isYtMusicUrl(appUri) -> openYouTubeMusicApp()
             BrowserStore.isTurboSaverUrl(appUri) -> openTurboSaverApp()
             BrowserStore.isExamStudioUrl(appUri) -> openExamStudioApp()
+            BrowserStore.isP2pChatUrl(appUri) -> openP2pChatApp()
             BrowserStore.isTurboNotesUrl(appUri) -> showQuickNotesDialog()
             BrowserStore.isTurboCalcUrl(appUri) -> showQuickCalculatorDialog()
         }
@@ -2210,8 +2263,32 @@ class MainActivity : AppCompatActivity() {
         examStudioController.openOverlay()
     }
 
+    private fun openP2pChatApp() {
+        val existingIdx = tabManager.tabs.indexOfFirst { BrowserStore.isP2pChatUrl(it.url) }
+        if (existingIdx >= 0) {
+            tabManager.switchTo(existingIdx)
+            tabManager.tabs[existingIdx].title = "P2P Chat"
+            tabManager.tabs[existingIdx].showingHome = false
+        } else {
+            tabManager.createTab(
+                initialUrl = BrowserStore.URL_P2P_CHAT,
+                isIncognito = false,
+                switchToTab = true,
+                profileId = "default",
+                profileLabel = "APP",
+                initialDesktopMode = false,
+                initialTitle = "P2P Chat",
+                initialShowingHome = false,
+                loadImmediately = true
+            )
+        }
+        persistOpenTabs()
+        urlInput.clearFocus()
+        syncUi()
+    }
+
     private fun navigateSite(site: QuickSite) {
-        if (BrowserStore.isBuiltInAppUrl(site.url)) {
+        if (BrowserStore.isBuiltInAppUrl(site.url) || BrowserStore.isP2pChatUrl(site.url)) {
             openBuiltInApp(site.url)
             return
         }
@@ -2302,9 +2379,10 @@ class MainActivity : AppCompatActivity() {
         val musicOpen = ::ytMusicController.isInitialized && ytMusicController.isOpen
         val saverOpen = ::turboSaverController.isInitialized && turboSaverController.isOpen
         val examOpen = ::examStudioController.isInitialized && examStudioController.isOpen
+        val isP2pAppActive = showWeb && BrowserStore.isP2pChatUrl(active?.url)
         val overlayCovering = isRecentsOpen || isSettingsOpen || isAppsHubOpen || musicOpen || saverOpen || examOpen
         homeScreen.visibility = if (showWeb || overlayCovering) View.GONE else View.VISIBLE
-        bottomDockOuter.visibility = if (overlayCovering) View.GONE else View.VISIBLE
+        bottomDockOuter.visibility = if (overlayCovering || isP2pAppActive) View.GONE else View.VISIBLE
         webViewContainer.visibility = if (showWeb && !overlayCovering) View.VISIBLE else if (showWeb) View.INVISIBLE else View.GONE
         val showWallpaper = hasActiveWallpaper && (!showWeb || overlayCovering)
         appWallpaperBg.visibility = if (showWallpaper) View.VISIBLE else View.GONE
@@ -2823,15 +2901,13 @@ class MainActivity : AppCompatActivity() {
             Triple("YT Music", BrowserStore.APP_URI_YT_MUSIC, "#FF0033" to R.drawable.ic_youtube_music),
             Triple("Turbo Saver", BrowserStore.APP_URI_TURBO_SAVER, "#0EA5E9" to R.drawable.ic_turbo_saver),
             Triple("Exam Studio", BrowserStore.APP_URI_EXAM_STUDIO, "#10B981" to R.drawable.ic_exam_studio),
+            Triple("P2P Chat", BrowserStore.APP_URI_P2P_CHAT, "#6366F1" to R.drawable.ic_p2p_chat),
             Triple("YouTube", "https://www.youtube.com", null),
             Triple("Google", "https://www.google.com", null),
-            Triple("Notes", BrowserStore.APP_URI_TURBO_NOTES, "#F59E0B" to R.drawable.ic_turbo_notes),
-            Triple("Calculator", BrowserStore.APP_URI_TURBO_CALC, "#8B5CF6" to R.drawable.ic_turbo_calc),
-            Triple("ChatGPT", "https://chatgpt.com", null),
             Triple("Translate", "https://translate.google.com", null)
         )
 
-        // Balanced 3×3 grid: 5 built-in Turbo apps + 4 core apps (zero Account 1/2/3/Other folders)
+        // Clean default grid: 4 built-in Turbo apps + YouTube, Google & Translate (no Notes/Calculator/ChatGPT)
         val rows = simpleItems.chunked(3)
         rows.forEachIndexed { rIdx, rowItems ->
             val row = LinearLayout(this).apply {
@@ -4704,12 +4780,14 @@ class MainActivity : AppCompatActivity() {
             val isYtMusicTab = BrowserStore.isYtMusicUrl(tab.url)
             val isSaverTab = BrowserStore.isTurboSaverUrl(tab.url)
             val isExamTab = BrowserStore.isExamStudioUrl(tab.url)
-            val isBuiltInTab = isYtMusicTab || isSaverTab || isExamTab
+            val isP2pChatTab = BrowserStore.isP2pChatUrl(tab.url)
+            val isBuiltInTab = isYtMusicTab || isSaverTab || isExamTab || isP2pChatTab
             val hasSite = tab.url.isNotBlank() && tab.url != "about:blank"
             val host = when {
                 isYtMusicTab -> "Built-in Ad-Free Audio"
                 isSaverTab -> "HD Video · Reel · Audio Saver"
                 isExamTab -> "Govt Exam Photo & Signature"
+                isP2pChatTab -> "Private Real-Time Chat"
                 hasSite -> FaviconLoader.hostOf(tab.url).ifBlank { tab.url }
                 else -> "Speed Dial Home"
             }
@@ -4718,6 +4796,7 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> Color.parseColor("#FF0033")
                 isSaverTab -> Color.parseColor("#0EA5E9")
                 isExamTab -> Color.parseColor("#10B981")
+                isP2pChatTab -> Color.parseColor("#6366F1")
                 tab.isIncognito -> ContextCompat.getColor(this@MainActivity, R.color.tb_incognito)
                 isSeparateProfile -> profileColorFor(tab.profileId)
                 hasSite -> FaviconLoader.brandColorFor(tab.url)
@@ -4731,6 +4810,7 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> currentMusicTrack?.title ?: "YouTube Music"
                 isSaverTab -> "Turbo Saver"
                 isExamTab -> "Exam Studio"
+                isP2pChatTab -> "P2P Chat"
                 tab.title == "about:blank" || tab.title.isBlank() -> if (hasSite) host else if (tab.isIncognito) "Private Tab" else "Home"
                 else -> tab.title
             }
@@ -4744,6 +4824,7 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> "♫"
                 isSaverTab -> "↓"
                 isExamTab -> "E"
+                isP2pChatTab -> "C"
                 tab.isIncognito -> "P"
                 isSeparateProfile && tab.profileLabel.isNotBlank() -> tab.profileLabel.take(2).uppercase()
                 else -> safeTitle.trim().firstOrNull()?.uppercase() ?: "T"
@@ -4757,6 +4838,7 @@ class MainActivity : AppCompatActivity() {
                 val appIcon = when {
                     isYtMusicTab -> R.drawable.ic_youtube_music
                     isSaverTab -> R.drawable.ic_turbo_saver
+                    isP2pChatTab -> R.drawable.ic_p2p_chat
                     else -> R.drawable.ic_exam_studio
                 }
                 holder.iconBadgeImg.setImageResource(appIcon)
@@ -5109,13 +5191,15 @@ class MainActivity : AppCompatActivity() {
             val isYtMusicTab = BrowserStore.isYtMusicUrl(tab.url)
             val isSaverTab = BrowserStore.isTurboSaverUrl(tab.url)
             val isExamTab = BrowserStore.isExamStudioUrl(tab.url)
-            val isBuiltInTab = isYtMusicTab || isSaverTab || isExamTab
+            val isP2pChatTab = BrowserStore.isP2pChatUrl(tab.url)
+            val isBuiltInTab = isYtMusicTab || isSaverTab || isExamTab || isP2pChatTab
             val hasSite = tab.url.isNotBlank() && tab.url != "about:blank"
             val isSeparateProfile = !tab.isIncognito && !isBuiltInTab && safeProfileName(tab.profileId) != "default"
             val accentColor = when {
                 isYtMusicTab -> Color.parseColor("#FF2E5B")
                 isSaverTab -> Color.parseColor("#38BDF8")
                 isExamTab -> Color.parseColor("#34D399")
+                isP2pChatTab -> Color.parseColor("#818CF8")
                 tab.isIncognito -> ContextCompat.getColor(this@MainActivity, R.color.tb_incognito)
                 isSeparateProfile -> profileColorFor(tab.profileId)
                 else -> ContextCompat.getColor(this@MainActivity, R.color.tb_accent)
@@ -5124,6 +5208,7 @@ class MainActivity : AppCompatActivity() {
                 isYtMusicTab -> Color.parseColor("#FF0033")
                 isSaverTab -> Color.parseColor("#0EA5E9")
                 isExamTab -> Color.parseColor("#10B981")
+                isP2pChatTab -> Color.parseColor("#6366F1")
                 tab.isIncognito -> ContextCompat.getColor(this@MainActivity, R.color.tb_incognito)
                 hasSite -> FaviconLoader.brandColorFor(tab.url)
                 else -> Color.parseColor("#1E293B")

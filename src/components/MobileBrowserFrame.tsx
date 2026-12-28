@@ -19,6 +19,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   Lock,
+  MessageCircle,
   Monitor,
   Moon,
   MoreHorizontal,
@@ -809,35 +810,30 @@ export function MobileBrowserFrame({
                           </span>
                         </button>
                       ))}
-                      <button
-                        type="button"
-                        onClick={() => setSheet('notes')}
-                        className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
-                      >
-                        <div className="flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border border-white/25 bg-[#F59E0B] shadow-md transition-transform group-hover:-translate-y-0.5">
-                          <StickyNote className="h-7 w-7 text-white" />
-                        </div>
-                        <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
-                          Notes
-                        </span>
-                      </button>
+                      {[
+                        { name: 'P2P Chat', url: 'https://p2pchat-lake.vercel.app/', accent: '#6366F1' },
+                      ].map((item) => (
+                        <button
+                          key={item.url}
+                          type="button"
+                          onClick={() => onNavigate(item.url)}
+                          className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
+                        >
+                          <div
+                            style={{ backgroundColor: item.accent }}
+                            className="flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border border-white/25 shadow-md transition-transform group-hover:-translate-y-0.5"
+                          >
+                            <MessageCircle className="h-7 w-7 text-white" />
+                          </div>
+                          <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
+                            {item.name}
+                          </span>
+                        </button>
+                      ))}
                     </div>
 
                     <div className="mt-5 grid grid-cols-3 justify-items-center gap-x-2">
-                      <button
-                        type="button"
-                        onClick={() => setSheet('calculator')}
-                        className="group flex w-[84px] flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform active:scale-95"
-                      >
-                        <div className="flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border border-white/25 bg-[#8B5CF6] shadow-md transition-transform group-hover:-translate-y-0.5">
-                          <Calculator className="h-7 w-7 text-white" />
-                        </div>
-                        <span className="w-full truncate text-center text-[11.5px] font-semibold text-slate-900 dark:text-slate-100">
-                          Calculator
-                        </span>
-                      </button>
                       {[
-                        { name: 'ChatGPT', url: 'https://chatgpt.com', accent: '#10A37F' },
                         { name: 'Translate', url: 'https://translate.google.com', accent: '#4285F4' },
                       ].map((site) => (
                         <button
