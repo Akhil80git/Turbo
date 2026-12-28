@@ -222,6 +222,7 @@ class InstaStoryController(
     // Local Music State (Instagram-style start + duration)
     private var musicUri: Uri? = null
     private var musicTitle: String = ""
+    private var musicThumbUrl: String = ""
     private var musicPlayer: MediaPlayer? = null
     private var musicPrepared: Boolean = false
     private var musicPlaying: Boolean = false
@@ -249,6 +250,7 @@ class InstaStoryController(
     private lateinit var btnBg: TextView
     private lateinit var btnLayouts: TextView
     private lateinit var btnPreview: TextView
+    private lateinit var btnNext: TextView
     private lateinit var btnDownload: TextView
     private lateinit var stageContainer: FrameLayout
     private lateinit var stageFrame: FrameLayout
@@ -520,7 +522,11 @@ class InstaStoryController(
         onlineMusicFile = null
     }
 
-    private fun prepareLocalMusic(uri: Uri, autoPlay: Boolean) {
+    fun onAudioPermissionResult(granted: Boolean) {
+        InstaStoryMusicUi.notifyAudioPermissionResult(granted)
+    }
+
+    private fun prepareLocalMusic(uri: Uri, autoPlay: Boolean, onPreparedOnce: (() -> Unit)? = null) {
         try {
             musicPlayer?.release()
         } catch (_: Exception) {
@@ -549,6 +555,7 @@ class InstaStoryController(
                     }
                     activity.runOnUiThread {
                         if (built && drawerMode == "music") renderDrawer()
+                        onPreparedOnce?.invoke()
                     }
                 }
                 setOnErrorListener { _, _, _ ->
@@ -682,8 +689,7 @@ class InstaStoryController(
         btnUndo = makeTopPill("↺") { performUndo() }
         btnText = makeTopPill("Aa") { promptTextDialog(null) }
         btnMusic = makeTopPill("♫") {
-            drawerMode = if (drawerMode == "music") "media" else "music"
-            renderDrawer()
+            openStoryMusicPicker()
         }
         btnBg = makeTopPill("BG") {
             drawerMode = if (drawerMode == "bg") "media" else "bg"
@@ -718,8 +724,31 @@ class InstaStoryController(
             setOnClickListener { handleSmartExport() }
         }
 
+        btnNext = TextView(activity).apply {
+            text = "Next"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor("#24FFFFFF"))
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { confirmResetForNextStory() }
+        }
+
         topBar.addView(btnBack)
         topBar.addView(midTools)
+        topBar.addView(btnNext)
         topBar.addView(btnDownload)
         rootLayout.addView(topBar)
 
@@ -1704,7 +1733,7 @@ class InstaStoryController(
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 row.addView(TextView(activity).apply {
-                    text = if (isFetchingOnlineMusic) "Loading…" else "♫ Online"
+                    text = if (isFetchingOnlineMusic) "Loading…" else if (musicUri == null) "♫ Pick Music" else "♫ Change"
                     setTextColor(Color.WHITE)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     setTypeface(typeface, Typeface.BOLD)
@@ -1718,24 +1747,14 @@ class InstaStoryController(
                         marginEnd = dp(5)
                     }
                     setOnClickListener {
-                        if (!isFetchingOnlineMusic) openOnlineMusicPickerDialog()
+                        if (!isFetchingOnlineMusic) openStoryMusicPicker()
                     }
-                })
-                row.addView(TextView(activity).apply {
-                    text = if (musicUri == null) "Local" else "File"
-                    setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                    setTypeface(typeface, Typeface.BOLD)
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(999).toFloat()
-                        setColor(Color.parseColor("#1D212E"))
-                    }
-                    setOnClickListener { onPickAudio() }
                 })
 
                 if (musicUri != null) {
+                    row.addView(makeDrawerBtn("Trim") {
+                        openCurrentMusicTrimmer()
+                    })
                     row.addView(makeDrawerBtn(if (musicPlaying) "Pause" else "Play") {
                         val mp = musicPlayer ?: return@makeDrawerBtn
                         if (musicPlaying) {
@@ -1753,17 +1772,8 @@ class InstaStoryController(
                         ensureMusicStickerState()
                         renderDrawer()
                     })
-                    row.addView(makeDrawerBtn("Remove") {
-                        try { musicPlayer?.release() } catch (_: Exception) {}
-                        musicPlayer = null
-                        musicUri = null
-                        musicTitle = ""
-                        musicPlaying = false
-                        cleanupOnlineMusicFile()
-                        ensureMusicStickerState()
-                        syncVideoAudioVolumes()
-                        renderDrawer()
-                        Toast.makeText(activity, "Music removed · Video sound restored", Toast.LENGTH_SHORT).show()
+                    row.addView(makeDrawerBtn("🗑") {
+                        clearCurrentMusic()
                     })
                 }
                 drawerBody.addView(row)
@@ -2080,181 +2090,182 @@ class InstaStoryController(
             .show()
     }
 
-    private fun openOnlineMusicPickerDialog() {
-        val container = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(10))
-            setBackgroundColor(Color.parseColor("#0D0F15"))
-        }
+    private fun openStoryMusicPicker() {
+        InstaStoryMusicUi.openPickerSheet(
+            activity = activity,
+            initialTab = "local",
+            onSelectSong = { song -> handlePickedStorySong(song) },
+            onBrowseFileFallback = { onPickAudio() }
+        )
+    }
 
-        val searchRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
-        }
-        val searchInput = EditText(activity).apply {
-            hint = "Search song (e.g. Kesariya, Arijit…)"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#71717A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setSingleLine(true)
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setPadding(dp(12), dp(9), dp(12), dp(9))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#181B25"))
-                setStroke(dp(1), Color.parseColor("#2AFFFFFF"))
-            }
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
-        }
-        val goBtn = TextView(activity).apply {
-            text = "Search"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(13), dp(10), dp(13), dp(10))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#FF4D2A"))
-            }
-        }
-        searchRow.addView(searchInput)
-        searchRow.addView(goBtn)
-        container.addView(searchRow)
-
-        val statusTv = TextView(activity).apply {
-            text = "Loading trending songs…"
-            setTextColor(Color.parseColor("#A1A1AA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(dp(2), 0, dp(2), dp(8))
-        }
-        container.addView(statusTv)
-
-        val listContainer = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val scroll = ScrollView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(320))
-            addView(listContainer)
-        }
-        container.addView(scroll)
-
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle("Search Story Music")
-            .setView(container)
-            .setNegativeButton("Close", null)
-            .create()
-
-        fun renderTracks(tracks: List<MusicTrack>, err: String?) {
-            listContainer.removeAllViews()
-            if (tracks.isEmpty()) {
-                statusTv.text = err?.takeIf { it.isNotBlank() } ?: "No songs found · Try another search"
-                return
-            }
-            statusTv.text = "Tap a song to add & trim for your story"
-            tracks.forEach { track ->
-                val item = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(12).toFloat()
-                        setColor(Color.parseColor("#141722"))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dp(6)
-                    }
-                    setOnClickListener {
-                        dialog.dismiss()
-                        downloadAndAttachOnlineTrack(track)
-                    }
+    private fun handlePickedStorySong(song: InstaStoryMusicUi.StorySongItem) {
+        when (song.source) {
+            "local" -> {
+                val uri = song.localUri ?: return
+                cleanupOnlineMusicFile()
+                musicUri = uri
+                musicTitle = song.title.take(40)
+                musicThumbUrl = song.thumbUrl
+                musicStartMs = 0
+                musicLengthMs = if (song.durationMs in 1..30_000) 0 else 30_000
+                drawerMode = "music"
+                syncVideoAudioVolumes()
+                prepareLocalMusic(uri, autoPlay = true) {
+                    ensureMusicStickerState()
+                    if (built) renderDrawer()
+                    openCurrentMusicTrimmer()
                 }
-                val thumb = ImageView(activity).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    clipToOutline = true
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(8).toFloat()
-                        setColor(Color.parseColor("#222634"))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                        marginEnd = dp(10)
-                    }
-                }
-                YouTubeMusicEngine.loadThumbnail(track.thumbnailUrl, thumb, R.drawable.ic_youtube_music)
-                val infoCol = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                infoCol.addView(TextView(activity).apply {
-                    text = track.title
-                    setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setTypeface(typeface, Typeface.BOLD)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                infoCol.addView(TextView(activity).apply {
-                    text = if (track.duration.isNotBlank()) "${track.artist} · ${track.duration}" else track.artist
-                    setTextColor(Color.parseColor("#9CA3AF"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                val usePill = TextView(activity).apply {
-                    text = "Use"
-                    setTextColor(Color.parseColor("#FF6B4D"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    setTypeface(typeface, Typeface.BOLD)
-                    setPadding(dp(10), dp(5), dp(10), dp(5))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(999).toFloat()
-                        setColor(Color.parseColor("#29FF4D2A"))
-                    }
-                }
-                item.addView(thumb)
-                item.addView(infoCol)
-                item.addView(usePill)
-                listContainer.addView(item)
             }
-        }
-
-        fun runSearch(query: String) {
-            val q = query.trim()
-            if (q.isEmpty()) return
-            statusTv.text = "Searching \"$q\"…"
-            listContainer.removeAllViews()
-            YouTubeMusicEngine.searchTracks(q, 25) { tracks, err ->
-                activity.runOnUiThread { renderTracks(tracks, err) }
+            "itunes" -> {
+                if (isFetchingOnlineMusic || song.streamUrl.isBlank()) return
+                isFetchingOnlineMusic = true
+                drawerMode = "music"
+                if (built) renderDrawer()
+                Toast.makeText(activity, "Adding \"${song.title}\"…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val file = InstaStoryMusicUi.downloadDirectAudioToCache(activity.cacheDir, song.streamUrl, "apple")
+                    activity.runOnUiThread {
+                        isFetchingOnlineMusic = false
+                        if (file == null) {
+                            if (built) renderDrawer()
+                            Toast.makeText(activity, "Could not fetch free preview", Toast.LENGTH_SHORT).show()
+                            return@runOnUiThread
+                        }
+                        cleanupOnlineMusicFile()
+                        onlineMusicFile = file
+                        val uri = Uri.fromFile(file)
+                        musicUri = uri
+                        musicTitle = song.title.take(40)
+                        musicThumbUrl = song.thumbUrl
+                        musicStartMs = 0
+                        musicLengthMs = 0 // full 30s Apple preview
+                        syncVideoAudioVolumes()
+                        prepareLocalMusic(uri, autoPlay = true) {
+                            ensureMusicStickerState()
+                            if (built) renderDrawer()
+                            openCurrentMusicTrimmer()
+                        }
+                    }
+                }.start()
             }
-        }
-
-        goBtn.setOnClickListener { runSearch(searchInput.text.toString()) }
-        searchInput.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                runSearch(searchInput.text.toString())
-                true
-            } else false
-        }
-
-        dialog.show()
-        YouTubeMusicEngine.loadFeed("Trending", 20) { tracks, err ->
-            activity.runOnUiThread { renderTracks(tracks, err) }
+            "yt" -> {
+                downloadAndAttachOnlineTrack(
+                    MusicTrack(
+                        videoId = song.ytVideoId,
+                        title = song.title,
+                        artist = song.artist,
+                        duration = song.formattedDuration(),
+                        thumbnailUrl = song.thumbUrl
+                    )
+                )
+            }
         }
     }
 
-    /**
-     * Downloads only lightweight audio (.m4a) into hidden app cacheDir/ryft_story_music/
-     * so it NEVER clutters the user's Gallery/Music folder and auto-cleans after use.
-     */
+    private fun openCurrentMusicTrimmer() {
+        val mp = musicPlayer
+        if (musicUri == null || mp == null || !musicPrepared) {
+            Toast.makeText(activity, "Loading song… please wait", Toast.LENGTH_SHORT).show()
+            return
+        }
+        InstaStoryMusicUi.openTrimmerSheet(
+            activity = activity,
+            songTitle = musicTitle.ifBlank { "Story Music" },
+            thumbUrl = musicThumbUrl,
+            musicPlayer = mp,
+            totalDurationMs = max(15_000, musicDurationMs),
+            initialStartMs = musicStartMs,
+            initialLengthMs = musicLengthMs,
+            onApply = { startMs, lengthMs ->
+                musicStartMs = startMs
+                musicLengthMs = lengthMs
+                musicPlaying = true
+                if (built) renderDrawer()
+                Toast.makeText(activity, "Music set · Sticker hidden", Toast.LENGTH_SHORT).show()
+            },
+            onDelete = {
+                clearCurrentMusic()
+            }
+        )
+    }
+
+    private fun clearCurrentMusic() {
+        try { musicPlayer?.stop() } catch (_: Exception) {}
+        try { musicPlayer?.release() } catch (_: Exception) {}
+        musicPlayer = null
+        musicPrepared = false
+        musicPlaying = false
+        musicUri = null
+        musicTitle = ""
+        musicThumbUrl = ""
+        musicDurationMs = 0
+        musicStartMs = 0
+        musicLengthMs = 30_000
+        cleanupOnlineMusicFile()
+        ensureMusicStickerState()
+        syncVideoAudioVolumes()
+        if (built) renderDrawer()
+        Toast.makeText(activity, "Music deleted · Video sound restored", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun confirmResetForNextStory() {
+        if (isExporting) return
+        if (layers.isEmpty() && pickedAssets.isEmpty() && musicUri == null) {
+            Toast.makeText(activity, "Canvas is already fresh — add photos or videos!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("Next Story?")
+            .setMessage("Clear this story & temp song to start a new one? Already saved Gallery videos stay safe.")
+            .setPositiveButton("New Story") { _, _ -> resetForNextStory() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun resetForNextStory() {
+        // Release & remove all canvas layers
+        layers.toList().forEach { layer ->
+            try { layer.player?.stop(); layer.player?.release() } catch (_: Exception) {}
+            layer.player = null
+            layer.view?.let { stageFrame.removeView(it) }
+        }
+        layers.clear()
+        undoStack.clear()
+        pickedAssets.clear()
+        selectedLayerId = null
+        activeAudioVideoId = null
+        isPreviewMode = false
+        drawerMode = "media"
+
+        // Clear music & delete cached online audio file
+        try { musicPlayer?.stop() } catch (_: Exception) {}
+        try { musicPlayer?.release() } catch (_: Exception) {}
+        musicPlayer = null
+        musicPrepared = false
+        musicPlaying = false
+        musicUri = null
+        musicTitle = ""
+        musicThumbUrl = ""
+        musicDurationMs = 0
+        musicStartMs = 0
+        musicLengthMs = 30_000
+        showMusicSticker = false
+        cleanupOnlineMusicFile()
+
+        // Recycle cached preview/thumb bitmaps safely
+        thumbCache.values.forEach { if (!it.isRecycled) it.recycle() }
+        previewCache.values.forEach { if (!it.isRecycled) it.recycle() }
+        thumbCache.clear()
+        previewCache.clear()
+
+        updateEmptyState()
+        updateSelectionUi()
+        updateLayerToolbar()
+        if (built) renderDrawer()
+        Toast.makeText(activity, "Cleared! Ready for your next story", Toast.LENGTH_SHORT).show()
+    }
+
     private fun downloadAndAttachOnlineTrack(track: MusicTrack) {
         if (isFetchingOnlineMusic) return
         isFetchingOnlineMusic = true
@@ -2296,16 +2307,16 @@ class InstaStoryController(
                     val uri = Uri.fromFile(finalFile)
                     musicUri = uri
                     musicTitle = track.title.take(40)
+                    musicThumbUrl = track.thumbnailUrl
                     musicStartMs = 0
                     musicLengthMs = 30_000
-                    prepareLocalMusic(uri, autoPlay = true)
                     drawerMode = "music"
                     syncVideoAudioVolumes()
-                    if (built) {
+                    prepareLocalMusic(uri, autoPlay = true) {
                         ensureMusicStickerState()
-                        renderDrawer()
+                        if (built) renderDrawer()
+                        openCurrentMusicTrimmer()
                     }
-                    Toast.makeText(activity, "Added \"${track.title}\" · Trim & save!", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 try { downloadedFile?.delete() } catch (_: Exception) {}

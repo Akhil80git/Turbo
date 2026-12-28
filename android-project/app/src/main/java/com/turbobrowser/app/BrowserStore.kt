@@ -75,6 +75,10 @@ class BrowserStore(context: Context) {
         get() = prefs.getBoolean("recents_live_mode", false)
         set(value) = prefs.edit().putBoolean("recents_live_mode", value).apply()
 
+    var showLiveCricket: Boolean
+        get() = prefs.getBoolean("show_live_cricket", false)
+        set(value) = prefs.edit().putBoolean("show_live_cricket", value).apply()
+
     var appLockEnabled: Boolean
         get() = prefs.getBoolean("app_lock_enabled", false)
         set(value) = prefs.edit().putBoolean("app_lock_enabled", value).apply()

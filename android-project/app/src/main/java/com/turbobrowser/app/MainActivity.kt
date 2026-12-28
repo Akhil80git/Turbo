@@ -2534,6 +2534,13 @@ class MainActivity : AppCompatActivity() {
         if (isNoAccountsTemplate) {
             homeEditMode = false
             renderSimpleHomeGrid(floatingNoCard = (tpl == BrowserStore.TEMPLATE_CLEAN_GRID))
+            if (store.showLiveCricket) {
+                quickSitesContainer.addView(
+                    LiveCricketWidget.buildCarousel(this, isLightUi()) { url ->
+                        navigateActiveTab(url)
+                    }
+                )
+            }
             renderRecentEntries()
             return
         }
@@ -2910,6 +2917,13 @@ class MainActivity : AppCompatActivity() {
             groupWrapper.addView(tabEar)
             groupWrapper.addView(cardFrame)
             quickSitesContainer.addView(groupWrapper)
+        }
+        if (store.showLiveCricket) {
+            quickSitesContainer.addView(
+                LiveCricketWidget.buildCarousel(this, isLightUi()) { url ->
+                    navigateActiveTab(url)
+                }
+            )
         }
         renderRecentEntries()
     }
@@ -4370,8 +4384,19 @@ class MainActivity : AppCompatActivity() {
             else -> "Simple"
         }
         val themeStatus = if (store.darkMode) "Dark" else "Light"
+        val cricketStatus = if (store.showLiveCricket) "ON" else "OFF"
 
         val items = listOf(
+            Triple("Live Cricket Scores", "Show horizontal live match cards below apps on Home", cricketStatus) to {
+                store.showLiveCricket = !store.showLiveCricket
+                renderQuickSites()
+                renderSettingsOverlayItems()
+                Toast.makeText(
+                    this,
+                    if (store.showLiveCricket) "Live Cricket enabled on Home" else "Live Cricket hidden",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
             Triple("Home Template", "Simple (no accounts) or Multi-Account groups", templateStatus) to {
                 showHomeTemplatePickerDialog()
             },
@@ -5579,8 +5604,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_READ_AUDIO && ::instaStoryController.isInitialized) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            instaStoryController.onAudioPermissionResult(granted)
+        }
+    }
+
     companion object {
         private const val REQUEST_NOTIFICATIONS = 2001
+        const val REQUEST_READ_AUDIO = 2002
         private const val HOLD_OPEN_TABS_MS = 250L
         private const val HOLD_VISUAL_DELAY_MS = 60L
         private const val APP_DRAG_HOLD_MS = 250L

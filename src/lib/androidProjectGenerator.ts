@@ -104,9 +104,9 @@ export function generateAndroidProjectFiles(
 
   const workflowYaml = workflowRaw
     .replaceAll('Build Ryft APK', `Build ${appName} APK`)
-    .replaceAll('Upload Ryft v4.6 APK', `Upload ${appName} v4.6 APK`)
-    .replaceAll('Ryft-v4.6-apk', `${safeSlug}-v4.6-apk`)
-    .replaceAll('Ryft-v4.6-NEW.apk', `${safeSlug}-v4.6-NEW.apk`)
+    .replaceAll('Upload Ryft v4.7 APK', `Upload ${appName} v4.7 APK`)
+    .replaceAll('Ryft-v4.7-apk', `${safeSlug}-v4.7-apk`)
+    .replaceAll('Ryft-v4.7-NEW.apk', `${safeSlug}-v4.7-NEW.apk`)
     .replaceAll('Upload Ryft v4.5 APK', `Upload ${appName} v4.6 APK`)
     .replaceAll('Ryft-v4.5-apk', `${safeSlug}-v4.6-apk`)
     .replaceAll('Ryft-v4.5-NEW.apk', `${safeSlug}-v4.6-NEW.apk`)
