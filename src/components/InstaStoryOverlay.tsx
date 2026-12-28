@@ -840,8 +840,8 @@ export function InstaStoryOverlay({ accentColor, onClose }: InstaStoryOverlayPro
     // Condition 2: Video(s) OR Local Music -> Record real animated Story Video (.webm)
     cancelExportRef.current = false;
     const durSec = computeExportDurationSec();
-    const outW = 720;
-    const outH = 1280;
+    const outW = 1080;
+    const outH = 1920;
     const canvas = document.createElement('canvas');
     canvas.width = outW;
     canvas.height = outH;
@@ -886,7 +886,10 @@ export function InstaStoryOverlay({ accentColor, onClose }: InstaStoryOverlayPro
       : MediaRecorder.isTypeSupported('video/webm')
       ? 'video/webm'
       : '';
-    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const recorder = new MediaRecorder(stream, {
+      ...(mime ? { mimeType: mime } : {}),
+      videoBitsPerSecond: 5_000_000,
+    });
     recorderRef.current = recorder;
     const chunks: BlobPart[] = [];
     recorder.ondataavailable = (ev) => {

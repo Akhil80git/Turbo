@@ -2309,15 +2309,15 @@ class InstaStoryController(
         audioStartMs: Long,
         onProgress: (Int) -> Unit
     ): Boolean {
-        val outW = 720
-        val outH = 1280
-        val fps = 15 // ultra-fast reliable software-canvas encode on all Android devices
+        val outW = 1080
+        val outH = 1920
+        val fps = 30 // True smooth 30fps Full HD matching original playback
         val totalFrames = max(1, ((durationMs / 1000.0) * fps).toInt())
 
-        // Pre-decode static photo layers once
+        // Pre-decode static photo layers once at crisp Full HD resolution
         val photoCache = mutableMapOf<String, Bitmap>()
         snapshot.filter { it.kind == LayerKind.PHOTO && it.uri != null }.forEach { s ->
-            decodeSampledBitmap(s.uri!!, 1280)?.let { photoCache[s.id] = it }
+            decodeSampledBitmap(s.uri!!, 1920)?.let { photoCache[s.id] = it }
         }
         // Open retrievers for video layers once
         val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
@@ -2386,7 +2386,7 @@ class InstaStoryController(
 
         val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 2_200_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
@@ -2398,7 +2398,6 @@ class InstaStoryController(
         var muxAudioTrack = -1
         var muxStarted = false
         val bufferInfo = MediaCodec.BufferInfo()
-        val frameStepUs = 1_000_000L / fps
         var writtenVideoFrames = 0L
         var lastVideoPtsUs = -1L
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2427,8 +2426,8 @@ class InstaStoryController(
                         val outBuf = codec.getOutputBuffer(idx)
                         if (outBuf != null && bufferInfo.size > 0 && muxStarted && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                             // CRITICAL FIX: Override Surface's System.nanoTime() PTS with exact 0-based frame timeline!
-                            // Without this, players display 59:39:08 duration and drop/desync audio completely.
-                            var fixedPtsUs = writtenVideoFrames * frameStepUs
+                            // Exact integer math prevents cumulative rounding drift over 30-90s HD exports.
+                            var fixedPtsUs = (writtenVideoFrames * 1_000_000L) / fps
                             if (fixedPtsUs <= lastVideoPtsUs) fixedPtsUs = lastVideoPtsUs + 1000L
                             lastVideoPtsUs = fixedPtsUs
                             writtenVideoFrames++
@@ -2443,28 +2442,42 @@ class InstaStoryController(
                 }
             }
 
-            // Cache last video frames per 2nd tick for super-fast encoding
+            // Decode EVERY single frame smoothly using OPTION_CLOSEST (no keyframe stutter or skipped frames!)
+            val videoLayersSnap = snapshot.filter { it.kind == LayerKind.VIDEO }
+            val videoReqDim = videoLayersSnap.associate { s ->
+                val targetW = (s.widthFrac * outW * s.scale).toInt().coerceIn(480, 1080)
+                val targetH = (targetW / max(0.35f, s.aspect)).toInt().coerceIn(480, 1920)
+                s.id to max(targetW, targetH).coerceIn(480, 1080)
+            }
             val cachedVidFrames = mutableMapOf<String, Bitmap?>()
             try {
                 for (frameIdx in 0 until totalFrames) {
                     val timeMs = (frameIdx * 1000L) / fps
-                    if (frameIdx % 2 == 0) {
-                        snapshot.filter { it.kind == LayerKind.VIDEO }.forEach { s ->
-                            val ret = retrievers[s.id]
-                            if (ret != null) {
-                                val clipLen = if (s.trimLengthMs > 0) s.trimLengthMs else max(1000L, s.durationMs)
-                                val localMs = s.trimStartMs + (timeMs % max(1000L, clipLen))
-                                val prev = cachedVidFrames[s.id]
-                                val next = try {
-                                    ret.getFrameAtTime(localMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                } catch (_: Exception) {
-                                    prev
+                    videoLayersSnap.forEach { s ->
+                        val ret = retrievers[s.id]
+                        if (ret != null) {
+                            val clipLen = if (s.trimLengthMs > 0) s.trimLengthMs else max(1000L, s.durationMs)
+                            val localMs = s.trimStartMs + (timeMs % max(1000L, clipLen))
+                            val reqDim = videoReqDim[s.id] ?: 960
+                            val prev = cachedVidFrames[s.id]
+                            val next = try {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                    ret.getScaledFrameAtTime(
+                                        localMs * 1000L,
+                                        MediaMetadataRetriever.OPTION_CLOSEST,
+                                        reqDim,
+                                        reqDim
+                                    )
+                                } else {
+                                    ret.getFrameAtTime(localMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                                 }
-                                if (next !== prev) {
-                                    cachedVidFrames[s.id] = next
-                                    if (prev != null && !prev.isRecycled) {
-                                        try { prev.recycle() } catch (_: Exception) {}
-                                    }
+                            } catch (_: Exception) {
+                                prev
+                            }
+                            if (next !== prev) {
+                                cachedVidFrames[s.id] = next
+                                if (prev != null && !prev.isRecycled) {
+                                    try { prev.recycle() } catch (_: Exception) {}
                                 }
                             }
                         }
