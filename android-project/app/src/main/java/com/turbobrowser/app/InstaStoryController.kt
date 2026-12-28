@@ -43,15 +43,19 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -225,6 +229,8 @@ class InstaStoryController(
     private var musicStartMs: Int = 0
     private var musicLengthMs: Int = 30_000 // default 30s (0 = full)
     private var showMusicSticker: Boolean = false // hidden by default: music plays cleanly without blocking canvas
+    private var onlineMusicFile: File? = null
+    private var isFetchingOnlineMusic: Boolean = false
 
     private val pickedAssets = mutableListOf<MediaAsset>()
     private val thumbCache = mutableMapOf<String, Bitmap>()
@@ -490,6 +496,7 @@ class InstaStoryController(
     }
 
     fun onAudioPicked(uri: Uri) {
+        cleanupOnlineMusicFile()
         val name = queryDisplayName(uri) ?: "Local Song"
         musicUri = uri
         musicTitle = name.replace(Regex("\\.(mp3|m4a|wav|aac|ogg|flac)$", RegexOption.IGNORE_CASE), "")
@@ -503,6 +510,14 @@ class InstaStoryController(
             ensureMusicStickerState()
         }
         Toast.makeText(activity, "Music ON · All videos auto-muted", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cleanupOnlineMusicFile() {
+        try {
+            onlineMusicFile?.let { if (it.exists()) it.delete() }
+        } catch (_: Exception) {
+        }
+        onlineMusicFile = null
     }
 
     private fun prepareLocalMusic(uri: Uri, autoPlay: Boolean) {
@@ -1676,7 +1691,11 @@ class InstaStoryController(
                 })
             }
             "music" -> {
-                drawerHeader.text = if (hasMusic()) "Story Music · Videos muted" else "Story Music"
+                drawerHeader.text = when {
+                    isFetchingOnlineMusic -> "Downloading song audio…"
+                    hasMusic() -> "Story Music · Videos muted"
+                    else -> "Story Music"
+                }
                 drawerAction.text = "Media ›"
                 drawerAction.setTextColor(Color.parseColor("#FF4D2A"))
 
@@ -1685,7 +1704,7 @@ class InstaStoryController(
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 row.addView(TextView(activity).apply {
-                    text = if (musicUri == null) "+ Pick Local Song" else "Change"
+                    text = if (isFetchingOnlineMusic) "Loading…" else "♫ Online"
                     setTextColor(Color.WHITE)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     setTypeface(typeface, Typeface.BOLD)
@@ -1694,6 +1713,24 @@ class InstaStoryController(
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(999).toFloat()
                         setColor(Color.parseColor("#FF4D2A"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(5)
+                    }
+                    setOnClickListener {
+                        if (!isFetchingOnlineMusic) openOnlineMusicPickerDialog()
+                    }
+                })
+                row.addView(TextView(activity).apply {
+                    text = if (musicUri == null) "Local" else "File"
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(999).toFloat()
+                        setColor(Color.parseColor("#1D212E"))
                     }
                     setOnClickListener { onPickAudio() }
                 })
@@ -1722,6 +1759,7 @@ class InstaStoryController(
                         musicUri = null
                         musicTitle = ""
                         musicPlaying = false
+                        cleanupOnlineMusicFile()
                         ensureMusicStickerState()
                         syncVideoAudioVolumes()
                         renderDrawer()
@@ -2040,6 +2078,244 @@ class InstaStoryController(
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun openOnlineMusicPickerDialog() {
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(10))
+            setBackgroundColor(Color.parseColor("#0D0F15"))
+        }
+
+        val searchRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val searchInput = EditText(activity).apply {
+            hint = "Search song (e.g. Kesariya, Arijit…)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#71717A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#181B25"))
+                setStroke(dp(1), Color.parseColor("#2AFFFFFF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        val goBtn = TextView(activity).apply {
+            text = "Search"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#FF4D2A"))
+            }
+        }
+        searchRow.addView(searchInput)
+        searchRow.addView(goBtn)
+        container.addView(searchRow)
+
+        val statusTv = TextView(activity).apply {
+            text = "Loading trending songs…"
+            setTextColor(Color.parseColor("#A1A1AA"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+        container.addView(statusTv)
+
+        val listContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(320))
+            addView(listContainer)
+        }
+        container.addView(scroll)
+
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("Search Story Music")
+            .setView(container)
+            .setNegativeButton("Close", null)
+            .create()
+
+        fun renderTracks(tracks: List<MusicTrack>, err: String?) {
+            listContainer.removeAllViews()
+            if (tracks.isEmpty()) {
+                statusTv.text = err?.takeIf { it.isNotBlank() } ?: "No songs found · Try another search"
+                return
+            }
+            statusTv.text = "Tap a song to add & trim for your story"
+            tracks.forEach { track ->
+                val item = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12).toFloat()
+                        setColor(Color.parseColor("#141722"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(6)
+                    }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        downloadAndAttachOnlineTrack(track)
+                    }
+                }
+                val thumb = ImageView(activity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    clipToOutline = true
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(8).toFloat()
+                        setColor(Color.parseColor("#222634"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                        marginEnd = dp(10)
+                    }
+                }
+                YouTubeMusicEngine.loadThumbnail(track.thumbnailUrl, thumb, R.drawable.ic_youtube_music)
+                val infoCol = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                infoCol.addView(TextView(activity).apply {
+                    text = track.title
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                infoCol.addView(TextView(activity).apply {
+                    text = if (track.duration.isNotBlank()) "${track.artist} · ${track.duration}" else track.artist
+                    setTextColor(Color.parseColor("#9CA3AF"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                val usePill = TextView(activity).apply {
+                    text = "Use"
+                    setTextColor(Color.parseColor("#FF6B4D"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(999).toFloat()
+                        setColor(Color.parseColor("#29FF4D2A"))
+                    }
+                }
+                item.addView(thumb)
+                item.addView(infoCol)
+                item.addView(usePill)
+                listContainer.addView(item)
+            }
+        }
+
+        fun runSearch(query: String) {
+            val q = query.trim()
+            if (q.isEmpty()) return
+            statusTv.text = "Searching \"$q\"…"
+            listContainer.removeAllViews()
+            YouTubeMusicEngine.searchTracks(q, 25) { tracks, err ->
+                activity.runOnUiThread { renderTracks(tracks, err) }
+            }
+        }
+
+        goBtn.setOnClickListener { runSearch(searchInput.text.toString()) }
+        searchInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                runSearch(searchInput.text.toString())
+                true
+            } else false
+        }
+
+        dialog.show()
+        YouTubeMusicEngine.loadFeed("Trending", 20) { tracks, err ->
+            activity.runOnUiThread { renderTracks(tracks, err) }
+        }
+    }
+
+    /**
+     * Downloads only lightweight audio (.m4a) into hidden app cacheDir/ryft_story_music/
+     * so it NEVER clutters the user's Gallery/Music folder and auto-cleans after use.
+     */
+    private fun downloadAndAttachOnlineTrack(track: MusicTrack) {
+        if (isFetchingOnlineMusic) return
+        isFetchingOnlineMusic = true
+        drawerMode = "music"
+        if (built) renderDrawer()
+        Toast.makeText(activity, "Fetching \"${track.title}\" audio…", Toast.LENGTH_SHORT).show()
+
+        Thread {
+            var downloadedFile: File? = null
+            try {
+                if (!TurboSaverEngine.ensureYtDlpReady(activity.applicationContext)) {
+                    throw IllegalStateException("Audio engine not ready yet")
+                }
+                val cacheFolder = File(activity.cacheDir, "ryft_story_music").apply {
+                    if (!exists()) mkdirs()
+                }
+                val stamp = "story_${System.currentTimeMillis()}"
+                val outTemplate = File(cacheFolder, "$stamp.%(ext)s").absolutePath
+                val watchUrl = "https://www.youtube.com/watch?v=${track.videoId}"
+                val request = YoutubeDLRequest(watchUrl).apply {
+                    addOption("--no-playlist")
+                    addOption("-f", "bestaudio[ext=m4a]/bestaudio/b")
+                    addOption("-x")
+                    addOption("--audio-format", "m4a")
+                    addOption("--audio-quality", "0")
+                    addOption("-o", outTemplate)
+                }
+                YoutubeDL.getInstance().execute(request, "story_music_$stamp") { _, _, _ -> }
+                downloadedFile = cacheFolder.listFiles()
+                    ?.firstOrNull { it.isFile && it.name.startsWith(stamp) && it.length() > 1024L }
+                if (downloadedFile == null) {
+                    throw IllegalStateException("Could not download audio stream")
+                }
+                val finalFile = downloadedFile
+                activity.runOnUiThread {
+                    isFetchingOnlineMusic = false
+                    cleanupOnlineMusicFile()
+                    onlineMusicFile = finalFile
+                    val uri = Uri.fromFile(finalFile)
+                    musicUri = uri
+                    musicTitle = track.title.take(40)
+                    musicStartMs = 0
+                    musicLengthMs = 30_000
+                    prepareLocalMusic(uri, autoPlay = true)
+                    drawerMode = "music"
+                    syncVideoAudioVolumes()
+                    if (built) {
+                        ensureMusicStickerState()
+                        renderDrawer()
+                    }
+                    Toast.makeText(activity, "Added \"${track.title}\" · Trim & save!", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                try { downloadedFile?.delete() } catch (_: Exception) {}
+                activity.runOnUiThread {
+                    isFetchingOnlineMusic = false
+                    if (built) renderDrawer()
+                    Toast.makeText(activity, "Song fetch failed: ${e.message ?: "Try again"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     /**

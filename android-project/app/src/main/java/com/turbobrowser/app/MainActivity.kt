@@ -52,6 +52,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -103,7 +104,7 @@ class MainActivity : AppCompatActivity() {
         }
     private lateinit var instaStoryController: InstaStoryController
     private val storyMediaPickerLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
             if (uris.isNotEmpty() && ::instaStoryController.isInitialized) {
                 instaStoryController.onMediaPicked(uris)
             }
@@ -435,7 +436,9 @@ class MainActivity : AppCompatActivity() {
             store = store,
             overlayRoot = findViewById(R.id.instaStoryOverlay),
             onPickMedia = {
-                storyMediaPickerLauncher.launch(arrayOf("image/*", "video/*"))
+                storyMediaPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
             },
             onPickAudio = {
                 storyAudioPickerLauncher.launch("audio/*")
