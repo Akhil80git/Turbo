@@ -2,35 +2,45 @@ package com.turbobrowser.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.ContentValues
-import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.DragEvent
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -49,7 +59,8 @@ class InstaStoryController(
     private val activity: Activity,
     private val store: BrowserStore,
     private val overlayRoot: FrameLayout,
-    private val onPickImages: () -> Unit,
+    private val onPickMedia: () -> Unit,
+    private val onPickAudio: () -> Unit,
     private val onVisibilityChanged: () -> Unit
 ) {
 
@@ -64,6 +75,10 @@ class InstaStoryController(
         PILL_DARK, PILL_LIGHT, CLEAN, VERMILION
     }
 
+    enum class LayerKind {
+        PHOTO, VIDEO, TEXT, MUSIC_STICKER
+    }
+
     private data class BgTheme(
         val id: String,
         val name: String,
@@ -72,26 +87,56 @@ class InstaStoryController(
         val lightText: Boolean
     )
 
-    private data class PhotoAsset(
+    private data class MediaAsset(
+        val id: String = UUID.randomUUID().toString(),
         val uri: Uri,
-        val aspect: Float
+        val isVideo: Boolean,
+        val aspect: Float,
+        val durationMs: Long = 0L
     )
 
-    private class StoryLayer(
+    private data class LayerSnapshot(
+        val id: String,
+        val kind: LayerKind,
+        val uri: Uri?,
+        val aspect: Float,
+        val text: String,
+        val textStyle: TextStyleMode,
+        val cx: Float,
+        val cy: Float,
+        val widthFrac: Float,
+        val scale: Float,
+        val rotationDeg: Float,
+        val flipX: Boolean,
+        val muted: Boolean,
+        val shape: LayerShape
+    )
+
+    private inner class StoryLayer(
         val id: String = UUID.randomUUID().toString(),
-        val isPhoto: Boolean,
+        val kind: LayerKind,
         val uri: Uri? = null,
         var aspect: Float = 1f,
         var text: String = "",
         var textStyle: TextStyleMode = TextStyleMode.PILL_DARK,
         var cx: Float = 0.5f,
-        var cy: Float = 0.48f,
-        var widthFrac: Float = 0.62f,
+        var cy: Float = 0.5f,
+        var widthFrac: Float = 0.58f,
         var scale: Float = 1f,
         var rotationDeg: Float = 0f,
         var flipX: Boolean = false,
-        var shape: LayerShape = LayerShape.ROUNDED
-    )
+        var muted: Boolean = true,
+        var shape: LayerShape = LayerShape.ROUNDED,
+        var view: FrameLayout? = null,
+        var mediaContent: View? = null,
+        var textureView: TextureView? = null,
+        var player: MediaPlayer? = null
+    ) {
+        fun snapshot() = LayerSnapshot(
+            id, kind, uri, aspect, text, textStyle,
+            cx, cy, widthFrac, scale, rotationDeg, flipX, muted, shape
+        )
+    }
 
     private val bgThemes = listOf(
         BgTheme("obsidian", "Obsidian", Color.parseColor("#050507"), Color.parseColor("#181B26"), true),
@@ -108,30 +153,68 @@ class InstaStoryController(
         private set
 
     private var currentBgIndex: Int = 0
-    private var drawerMode: String = "photos" // "photos" | "bg" | "layouts"
+    private var drawerMode: String = "media" // "media" | "music" | "bg" | "layouts"
+    private var isPreviewMode: Boolean = false
     private var isExporting: Boolean = false
 
-    private val pickedAssets = mutableListOf<PhotoAsset>()
-    private val previewCache = mutableMapOf<String, Bitmap>()
+    // Local Music State
+    private var musicUri: Uri? = null
+    private var musicTitle: String = ""
+    private var musicPlayer: MediaPlayer? = null
+    private var musicPrepared: Boolean = false
+    private var musicPlaying: Boolean = false
+    private var musicDurationMs: Int = 0
+    private var musicStartMs: Int = 0
+    private var musicVolume: Float = 0.85f
+    private var showMusicSticker: Boolean = true
+
+    private val pickedAssets = mutableListOf<MediaAsset>()
     private val thumbCache = mutableMapOf<String, Bitmap>()
+    private val previewCache = mutableMapOf<String, Bitmap>()
     private val layers = mutableListOf<StoryLayer>()
+    private val undoStack = ArrayDeque<List<LayerSnapshot>>()
     private var selectedLayerId: String? = null
 
     private var built = false
     private lateinit var rootLayout: LinearLayout
+    private lateinit var topBar: LinearLayout
     private lateinit var btnBack: ImageButton
+    private lateinit var btnUndo: TextView
     private lateinit var btnText: TextView
+    private lateinit var btnMusic: TextView
     private lateinit var btnBg: TextView
     private lateinit var btnLayouts: TextView
+    private lateinit var btnPreview: TextView
     private lateinit var btnDownload: TextView
     private lateinit var stageContainer: FrameLayout
-    private lateinit var storyView: StoryCanvasView
+    private lateinit var stageFrame: FrameLayout
+    private lateinit var emptyHintView: LinearLayout
+    private lateinit var snapLineX: View
+    private lateinit var snapLineY: View
+    private lateinit var trashPill: TextView
+    private lateinit var selectionBox: FrameLayout
+    private lateinit var cornerKnob: View
     private lateinit var layerToolbar: LinearLayout
     private lateinit var btnShape: TextView
+    private lateinit var btnMute: TextView
     private lateinit var btnEditText: TextView
+    private lateinit var trayPanel: LinearLayout
     private lateinit var drawerHeader: TextView
     private lateinit var drawerAction: TextView
-    private lateinit var drawerContent: LinearLayout
+    private lateinit var drawerBody: LinearLayout
+
+    // Gesture state
+    private var activeLayer: StoryLayer? = null
+    private var gestureMode: Int = 0 // 0=none, 1=move, 2=cornerResizeRotate, 3=pinchTwist
+    private var lastX: Float = 0f
+    private var lastY: Float = 0f
+    private var startDist: Float = 1f
+    private var startAngle: Float = 0f
+    private var origScale: Float = 1f
+    private var origRot: Float = 0f
+    private var lastMidX: Float = 0f
+    private var lastMidY: Float = 0f
+    private var overTrash: Boolean = false
 
     private fun dp(value: Int): Int =
         (value * activity.resources.displayMetrics.density).toInt()
@@ -143,63 +226,272 @@ class InstaStoryController(
 
     private fun selectedLayer(): StoryLayer? = layers.find { it.id == selectedLayerId }
 
+    private fun stageW(): Int = if (::stageFrame.isInitialized && stageFrame.width > 0) stageFrame.width else dp(260)
+    private fun stageH(): Int = if (::stageFrame.isInitialized && stageFrame.height > 0) stageFrame.height else dp(462)
+
     fun openOverlay() {
         if (!built) buildUi()
         isOpen = true
         overlayRoot.visibility = View.VISIBLE
         overlayRoot.bringToFront()
         refreshTheme()
+        resumeAllPlayback()
         renderDrawer()
+        updateEmptyState()
+        updateSelectionUi()
         updateLayerToolbar()
-        storyView.invalidate()
         onVisibilityChanged()
     }
 
     fun handleBack(): Boolean {
         if (!isOpen) return false
+        if (isPreviewMode) {
+            togglePreviewMode(false)
+            return true
+        }
+        pauseAllPlayback()
         isOpen = false
         overlayRoot.visibility = View.GONE
         onVisibilityChanged()
         return true
     }
 
-    fun onImagesPicked(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        val addedAssets = mutableListOf<PhotoAsset>()
-        Thread {
-            uris.forEach { uri ->
-                val key = uri.toString()
-                if (pickedAssets.none { it.uri.toString() == key }) {
-                    val aspect = readImageAspect(uri)
-                    val asset = PhotoAsset(uri, aspect)
-                    val thumb = decodeSampledBitmap(uri, 240)
-                    val prev = decodeSampledBitmap(uri, 900)
-                    synchronized(this) {
-                        pickedAssets.add(asset)
-                        if (thumb != null) thumbCache[key] = thumb
-                        if (prev != null) previewCache[key] = prev
-                    }
-                    addedAssets.add(asset)
+    private fun pauseAllPlayback() {
+        layers.forEach { l ->
+            try {
+                if (l.player?.isPlaying == true) l.player?.pause()
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            if (musicPlayer?.isPlaying == true) {
+                musicPlayer?.pause()
+                musicPlaying = false
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun resumeAllPlayback() {
+        layers.forEach { l ->
+            try {
+                if (l.kind == LayerKind.VIDEO && l.player != null && l.player?.isPlaying == false) {
+                    l.player?.start()
                 }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun pushUndo() {
+        undoStack.addLast(layers.map { it.snapshot() })
+        if (undoStack.size > 18) undoStack.removeFirst()
+    }
+
+    private fun performUndo() {
+        if (undoStack.isEmpty()) {
+            Toast.makeText(activity, "Nothing to undo", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val prev = undoStack.removeLast()
+        releaseAllVideoPlayers()
+        layers.clear()
+        stageFrame.removeAllViews()
+        reAddChromeLayers()
+        prev.forEach { snap ->
+            val l = StoryLayer(
+                id = snap.id,
+                kind = snap.kind,
+                uri = snap.uri,
+                aspect = snap.aspect,
+                text = snap.text,
+                textStyle = snap.textStyle,
+                cx = snap.cx,
+                cy = snap.cy,
+                widthFrac = snap.widthFrac,
+                scale = snap.scale,
+                rotationDeg = snap.rotationDeg,
+                flipX = snap.flipX,
+                muted = snap.muted,
+                shape = snap.shape
+            )
+            layers.add(l)
+            attachLayerView(l)
+        }
+        selectedLayerId = null
+        bringChromeAboveLayers()
+        updateEmptyState()
+        updateSelectionUi()
+        updateLayerToolbar()
+    }
+
+    private fun releaseAllVideoPlayers() {
+        layers.forEach { l ->
+            try {
+                l.player?.stop()
+                l.player?.release()
+            } catch (_: Exception) {
+            }
+            l.player = null
+        }
+    }
+
+    /**
+     * IMPORTANT: Adds picked photos & videos ONLY to the bottom "All Media" tray!
+     * Does NOT auto-drop them onto the canvas — user drags & drops freely onto the story!
+     */
+    fun onMediaPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        Thread {
+            var addedCount = 0
+            uris.forEach { uri ->
+                try {
+                    activity.contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
+                val key = uri.toString()
+                if (pickedAssets.any { it.uri.toString() == key }) return@forEach
+
+                val mime = activity.contentResolver.getType(uri) ?: ""
+                val isVideo = mime.startsWith("video/")
+                val asset = if (isVideo) {
+                    val info = readVideoInfo(uri)
+                    if (info.thumb != null) thumbCache[key] = info.thumb
+                    MediaAsset(
+                        uri = uri,
+                        isVideo = true,
+                        aspect = info.aspect,
+                        durationMs = info.durationMs
+                    )
+                } else {
+                    val aspect = readImageAspect(uri)
+                    val thumb = decodeSampledBitmap(uri, 220)
+                    val prev = decodeSampledBitmap(uri, 860)
+                    if (thumb != null) thumbCache[key] = thumb
+                    if (prev != null) previewCache[key] = prev
+                    MediaAsset(uri = uri, isVideo = false, aspect = aspect)
+                }
+                synchronized(this) { pickedAssets.add(asset) }
+                addedCount++
             }
             activity.runOnUiThread {
-                // Auto-place first few picked photos nicely staggered onto the canvas
-                addedAssets.take(4).forEachIndexed { idx, asset ->
-                    val offset = (idx - 1.2f) * 0.06f
-                    addPhotoLayer(asset, 0.5f + offset, 0.46f + offset * 1.1f)
-                }
-                if (built && isOpen) {
-                    drawerMode = "photos"
-                    renderDrawer()
-                    storyView.invalidate()
-                }
+                drawerMode = "media"
+                if (built && isOpen) renderDrawer()
                 Toast.makeText(
                     activity,
-                    "${uris.size} photo${if (uris.size > 1) "s" else ""} added · Drag, pinch & rotate!",
+                    "$addedCount added to bottom tray · Drag onto story!",
                     Toast.LENGTH_SHORT
                 ).show()
             }
         }.start()
+    }
+
+    fun onAudioPicked(uri: Uri) {
+        val name = queryDisplayName(uri) ?: "Local Song"
+        musicUri = uri
+        musicTitle = name.replace(Regex("\\.(mp3|m4a|wav|aac|ogg|flac)$", RegexOption.IGNORE_CASE), "")
+        musicStartMs = 0
+        prepareLocalMusic(uri, autoPlay = true)
+        drawerMode = "music"
+        if (built) {
+            renderDrawer()
+            ensureMusicStickerState()
+        }
+    }
+
+    private fun prepareLocalMusic(uri: Uri, autoPlay: Boolean) {
+        try {
+            musicPlayer?.release()
+        } catch (_: Exception) {
+        }
+        musicPrepared = false
+        musicPlaying = false
+        try {
+            musicPlayer = MediaPlayer().apply {
+                setDataSource(activity, uri)
+                isLooping = true
+                setVolume(musicVolume, musicVolume)
+                setOnPreparedListener { mp ->
+                    musicPrepared = true
+                    musicDurationMs = max(1000, mp.duration)
+                    if (musicStartMs in 1 until musicDurationMs) mp.seekTo(musicStartMs)
+                    if (autoPlay && isOpen) {
+                        mp.start()
+                        musicPlaying = true
+                    }
+                    activity.runOnUiThread {
+                        if (built && drawerMode == "music") renderDrawer()
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    activity.runOnUiThread {
+                        Toast.makeText(activity, "Could not play audio file", Toast.LENGTH_SHORT).show()
+                    }
+                    true
+                }
+                prepareAsync()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(activity, "Audio load failed: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun ensureMusicStickerState() {
+        val existing = layers.find { it.kind == LayerKind.MUSIC_STICKER }
+        if (musicUri != null && showMusicSticker) {
+            if (existing == null) {
+                val l = StoryLayer(
+                    kind = LayerKind.MUSIC_STICKER,
+                    text = musicTitle.ifBlank { "Local Music" },
+                    cx = 0.5f,
+                    cy = 0.16f,
+                    widthFrac = 0.68f
+                )
+                layers.add(l)
+                attachLayerView(l)
+                bringChromeAboveLayers()
+            } else {
+                existing.text = musicTitle.ifBlank { "Local Music" }
+                updateTextLayerVisual(existing)
+            }
+        } else if (existing != null) {
+            removeLayer(existing, saveUndo = false)
+        }
+        updateEmptyState()
+    }
+
+    private data class VideoInfo(val aspect: Float, val durationMs: Long, val thumb: Bitmap?)
+
+    private fun readVideoInfo(uri: Uri): VideoInfo {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(activity, uri)
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull() ?: 9f
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull() ?: 16f
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val aspect = if (rot == 90 || rot == 270) (h / max(1f, w)) else (w / max(1f, h))
+            val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val scaledThumb = if (frame != null) {
+                val maxS = 220f
+                val r = min(maxS / frame.width, maxS / frame.height)
+                if (r < 1f) {
+                    Bitmap.createScaledBitmap(frame, max(1, (frame.width * r).toInt()), max(1, (frame.height * r).toInt()), true).also {
+                        if (it != frame) frame.recycle()
+                    }
+                } else frame
+            } else null
+            VideoInfo(aspect.coerceIn(0.4f, 2.5f), dur, scaledThumb)
+        } catch (_: Exception) {
+            VideoInfo(9f / 16f, 0L, null)
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun readImageAspect(uri: Uri): Float {
@@ -209,7 +501,7 @@ class InstaStoryController(
                 BitmapFactory.decodeStream(it, null, bounds)
             }
             if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                bounds.outWidth.toFloat() / bounds.outHeight.toFloat()
+                (bounds.outWidth.toFloat() / bounds.outHeight.toFloat()).coerceIn(0.35f, 3f)
             } else 1f
         } catch (_: Exception) {
             1f
@@ -236,25 +528,21 @@ class InstaStoryController(
         }
     }
 
-    private fun addPhotoLayer(asset: PhotoAsset, cx: Float = 0.5f, cy: Float = 0.48f) {
-        val rot = ((Math.random() - 0.5) * 12.0).toFloat()
-        val layer = StoryLayer(
-            isPhoto = true,
-            uri = asset.uri,
-            aspect = asset.aspect,
-            cx = cx.coerceIn(0.14f, 0.86f),
-            cy = cy.coerceIn(0.14f, 0.86f),
-            widthFrac = if (asset.aspect > 1.25f) 0.72f else 0.56f,
-            scale = 1f,
-            rotationDeg = rot,
-            shape = LayerShape.ROUNDED
-        )
-        layers.add(layer)
-        selectedLayerId = layer.id
-        if (built) {
-            updateLayerToolbar()
-            storyView.invalidate()
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
         }
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val totalSec = max(0L, ms / 1000L)
+        val m = totalSec / 60L
+        val s = totalSec % 60L
+        return String.format("%d:%02d", m, s)
     }
 
     private fun buildUi() {
@@ -269,11 +557,11 @@ class InstaStoryController(
             )
         }
 
-        // Ultra-Clean Minimal Top Bar (Instagram Stories Feel)
-        val topBar = LinearLayout(activity).apply {
+        // Ultra-Clean Minimal Top Bar
+        topBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(8))
+            setPadding(dp(10), dp(11), dp(10), dp(7))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -284,7 +572,7 @@ class InstaStoryController(
             setImageResource(R.drawable.ic_nav_close)
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(9), dp(9), dp(9), dp(9))
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
             setOnClickListener { handleBack() }
         }
 
@@ -293,27 +581,35 @@ class InstaStoryController(
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-
+        btnUndo = makeTopPill("↺") { performUndo() }
         btnText = makeTopPill("Aa") { promptTextDialog(null) }
+        btnMusic = makeTopPill("♫") {
+            drawerMode = if (drawerMode == "music") "media" else "music"
+            renderDrawer()
+        }
         btnBg = makeTopPill("BG") {
-            drawerMode = if (drawerMode == "bg") "photos" else "bg"
+            drawerMode = if (drawerMode == "bg") "media" else "bg"
             renderDrawer()
         }
         btnLayouts = makeTopPill("Grid") {
-            drawerMode = if (drawerMode == "layouts") "photos" else "layouts"
+            drawerMode = if (drawerMode == "layouts") "media" else "layouts"
             renderDrawer()
         }
+        btnPreview = makeTopPill("▶") { togglePreviewMode(!isPreviewMode) }
+        midTools.addView(btnUndo)
         midTools.addView(btnText)
+        midTools.addView(btnMusic)
         midTools.addView(btnBg)
         midTools.addView(btnLayouts)
+        midTools.addView(btnPreview)
 
         btnDownload = TextView(activity).apply {
-            text = "Save HD"
+            text = "Save"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(13), dp(7), dp(13), dp(7))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(999).toFloat()
@@ -329,9 +625,9 @@ class InstaStoryController(
         topBar.addView(btnDownload)
         rootLayout.addView(topBar)
 
-        // Centered Freeform 9:16 Story Stage
+        // Hardware-Accelerated Freeform 9:16 Stage (60–120fps Zero-Lag!)
         stageContainer = FrameLayout(activity).apply {
-            setPadding(dp(14), dp(4), dp(14), dp(6))
+            setPadding(dp(12), dp(2), dp(12), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -339,15 +635,21 @@ class InstaStoryController(
             )
         }
 
-        storyView = StoryCanvasView(activity).apply {
+        stageFrame = FrameLayout(activity).apply {
             clipToOutline = true
-            elevation = dp(10).toFloat()
+            clipChildren = true
+            elevation = dp(8).toFloat()
             layoutParams = FrameLayout.LayoutParams(dp(260), dp(462), Gravity.CENTER)
         }
-        stageContainer.addView(storyView)
+
+        initChromeViews()
+        reAddChromeLayers()
+        setupStageInteractions()
+
+        stageContainer.addView(stageFrame)
         stageContainer.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-            val availW = right - left - dp(24)
-            val availH = bottom - top - dp(8)
+            val availW = right - left - dp(20)
+            val availH = bottom - top - dp(6)
             if (availW > 80 && availH > 120) {
                 var cardH = availH
                 var cardW = (cardH * 9f / 16f).toInt()
@@ -355,22 +657,26 @@ class InstaStoryController(
                     cardW = availW
                     cardH = (cardW * 16f / 9f).toInt()
                 }
-                val lp = storyView.layoutParams as FrameLayout.LayoutParams
+                val lp = stageFrame.layoutParams as FrameLayout.LayoutParams
                 if (lp.width != cardW || lp.height != cardH) {
                     lp.width = cardW
                     lp.height = cardH
                     lp.gravity = Gravity.CENTER
-                    storyView.layoutParams = lp
+                    stageFrame.layoutParams = lp
+                    stageFrame.post {
+                        layers.forEach { applyLayerTransform(it) }
+                        updateSelectionUi()
+                    }
                 }
             }
         }
         rootLayout.addView(stageContainer)
 
-        // Contextual Layer Toolbar (ONLY visible when a layer is selected!)
+        // Contextual Layer Toolbar (shows ONLY when a layer is selected)
         layerToolbar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(8), dp(5), dp(8), dp(5))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -380,36 +686,51 @@ class InstaStoryController(
 
         btnShape = makeActionChip("Round") {
             val l = selectedLayer() ?: return@makeActionChip
-            val next = LayerShape.values()[(l.shape.ordinal + 1) % LayerShape.values().size]
-            l.shape = next
+            pushUndo()
+            l.shape = LayerShape.values()[(l.shape.ordinal + 1) % LayerShape.values().size]
+            applyLayerShapeAndSize(l)
+            applyLayerTransform(l)
+            updateSelectionUi()
             updateLayerToolbar()
-            storyView.invalidate()
+        }
+        btnMute = makeActionChip("Muted") {
+            val l = selectedLayer() ?: return@makeActionChip
+            if (l.kind != LayerKind.VIDEO) return@makeActionChip
+            l.muted = !l.muted
+            try {
+                val vol = if (l.muted) 0f else 1f
+                l.player?.setVolume(vol, vol)
+            } catch (_: Exception) {
+            }
+            updateLayerToolbar()
         }
         btnEditText = makeActionChip("Edit") {
             val l = selectedLayer() ?: return@makeActionChip
-            if (!l.isPhoto) promptTextDialog(l)
+            if (l.kind == LayerKind.TEXT) promptTextDialog(l)
         }
         val btnFlip = makeActionChip("Flip") {
             val l = selectedLayer() ?: return@makeActionChip
             l.flipX = !l.flipX
-            storyView.invalidate()
+            l.mediaContent?.scaleX = if (l.flipX) -1f else 1f
         }
-        val btnFront = makeActionChip("Top") {
+        val btnTop = makeActionChip("Top") {
             val l = selectedLayer() ?: return@makeActionChip
             layers.remove(l)
             layers.add(l)
-            storyView.invalidate()
+            l.view?.bringToFront()
+            bringChromeAboveLayers()
         }
         val btnBackZ = makeActionChip("Back") {
             val l = selectedLayer() ?: return@makeActionChip
             layers.remove(l)
             layers.add(0, l)
-            storyView.invalidate()
+            rebuildStageOrder()
         }
         val btnCopy = makeActionChip("Copy") {
             val l = selectedLayer() ?: return@makeActionChip
+            pushUndo()
             val dup = StoryLayer(
-                isPhoto = l.isPhoto,
+                kind = l.kind,
                 uri = l.uri,
                 aspect = l.aspect,
                 text = l.text,
@@ -420,34 +741,35 @@ class InstaStoryController(
                 scale = l.scale,
                 rotationDeg = l.rotationDeg + 4f,
                 flipX = l.flipX,
+                muted = true,
                 shape = l.shape
             )
             layers.add(dup)
+            attachLayerView(dup)
             selectedLayerId = dup.id
-            storyView.invalidate()
+            bringChromeAboveLayers()
+            updateSelectionUi()
+            updateLayerToolbar()
         }
         val btnDel = makeActionChip("Del", Color.parseColor("#38E11D48"), Color.parseColor("#FB7185")) {
             val l = selectedLayer() ?: return@makeActionChip
-            layers.remove(l)
-            selectedLayerId = null
-            updateLayerToolbar()
-            storyView.invalidate()
+            removeLayer(l, saveUndo = true)
         }
 
         layerToolbar.addView(btnShape)
+        layerToolbar.addView(btnMute)
         layerToolbar.addView(btnEditText)
         layerToolbar.addView(btnFlip)
-        layerToolbar.addView(btnFront)
+        layerToolbar.addView(btnTop)
         layerToolbar.addView(btnBackZ)
         layerToolbar.addView(btnCopy)
         layerToolbar.addView(btnDel)
         rootLayout.addView(layerToolbar)
 
-        // Clean Bottom Drawer ("All Photos" + Backdrop + Auto-Layouts)
-        val trayPanel = LinearLayout(activity).apply {
+        // Bottom Drawer (All Media / Music / Backdrop / Quick Arrange)
+        trayPanel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(9), dp(12), dp(14))
-            tag = "tray_panel"
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -462,20 +784,19 @@ class InstaStoryController(
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(7) }
         }
-
         drawerHeader = TextView(activity).apply {
-            text = "All Photos"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            text = "All Media (0)"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         drawerAction = TextView(activity).apply {
-            text = "Tap photo to place · Pinch & twist"
+            text = "Drag onto story · Pinch & twist"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setTextColor(Color.parseColor("#8A8F9D"))
             setOnClickListener {
-                if (drawerMode != "photos") {
-                    drawerMode = "photos"
+                if (drawerMode != "media") {
+                    drawerMode = "media"
                     renderDrawer()
                 }
             }
@@ -484,38 +805,150 @@ class InstaStoryController(
         headerRow.addView(drawerAction)
         trayPanel.addView(headerRow)
 
-        val scroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
+        drawerBody = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        drawerContent = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        scroll.addView(drawerContent)
-        trayPanel.addView(scroll)
+        trayPanel.addView(drawerBody)
 
         rootLayout.addView(trayPanel)
         overlayRoot.addView(rootLayout)
         refreshTheme()
     }
 
+    private fun initChromeViews() {
+        emptyHintView = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            addView(TextView(activity).apply {
+                text = "Add photos or videos below"
+                setTextColor(Color.parseColor("#CCFFFFFF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+            })
+            addView(TextView(activity).apply {
+                text = "Then drag onto this story · Pinch & twist"
+                setTextColor(Color.parseColor("#80FFFFFF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+
+        snapLineX = View(activity).apply {
+            setBackgroundColor(Color.parseColor("#E6FF4D2A"))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(dp(2), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL)
+        }
+        snapLineY = View(activity).apply {
+            setBackgroundColor(Color.parseColor("#E6FF4D2A"))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(2), Gravity.CENTER_VERTICAL)
+        }
+
+        trashPill = TextView(activity).apply {
+            text = "Drop to delete"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor("#CC000000"))
+            }
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = dp(14) }
+        }
+
+        selectionBox = FrameLayout(activity).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(2), Color.WHITE, dp(6).toFloat(), dp(4).toFloat())
+            }
+            visibility = View.GONE
+        }
+
+        cornerKnob = View(activity).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FF4D2A"))
+                setStroke(dp(2), Color.WHITE)
+            }
+            elevation = dp(4).toFloat()
+            visibility = View.GONE
+        }
+    }
+
+    private fun reAddChromeLayers() {
+        stageFrame.addView(emptyHintView)
+        stageFrame.addView(snapLineX)
+        stageFrame.addView(snapLineY)
+        stageFrame.addView(selectionBox)
+        stageFrame.addView(cornerKnob)
+        stageFrame.addView(trashPill)
+    }
+
+    private fun bringChromeAboveLayers() {
+        snapLineX.bringToFront()
+        snapLineY.bringToFront()
+        selectionBox.bringToFront()
+        cornerKnob.bringToFront()
+        trashPill.bringToFront()
+    }
+
+    private fun rebuildStageOrder() {
+        layers.forEach { it.view?.bringToFront() }
+        bringChromeAboveLayers()
+    }
+
+    private fun updateEmptyState() {
+        if (!built) return
+        emptyHintView.visibility = if (layers.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun togglePreviewMode(preview: Boolean) {
+        isPreviewMode = preview
+        if (preview) {
+            selectedLayerId = null
+            updateSelectionUi()
+            layerToolbar.visibility = View.GONE
+            trayPanel.visibility = View.GONE
+            btnPreview.text = "■"
+        } else {
+            trayPanel.visibility = View.VISIBLE
+            btnPreview.text = "▶"
+        }
+    }
+
     private fun makeTopPill(label: String, onClick: () -> Unit): TextView {
         return TextView(activity).apply {
             text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(9), dp(6), dp(9), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginStart = dp(4)
-                marginEnd = dp(4)
+                marginStart = dp(2)
+                marginEnd = dp(2)
             }
             isClickable = true
             isFocusable = true
@@ -532,13 +965,13 @@ class InstaStoryController(
         return TextView(activity).apply {
             text = label
             setTextColor(fgColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(9), dp(6), dp(9), dp(6))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(9).toFloat()
+                cornerRadius = dp(8).toFloat()
                 setColor(bgColor)
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -554,13 +987,535 @@ class InstaStoryController(
     private fun updateLayerToolbar() {
         if (!built) return
         val sel = selectedLayer()
-        if (sel == null) {
+        if (sel == null || isPreviewMode) {
             layerToolbar.visibility = View.GONE
         } else {
             layerToolbar.visibility = View.VISIBLE
-            btnShape.visibility = if (sel.isPhoto) View.VISIBLE else View.GONE
+            val isMedia = sel.kind == LayerKind.PHOTO || sel.kind == LayerKind.VIDEO
+            btnShape.visibility = if (isMedia) View.VISIBLE else View.GONE
             btnShape.text = sel.shape.label
-            btnEditText.visibility = if (!sel.isPhoto) View.VISIBLE else View.GONE
+            btnMute.visibility = if (sel.kind == LayerKind.VIDEO) View.VISIBLE else View.GONE
+            btnMute.text = if (sel.muted) "Muted" else "Sound"
+            btnEditText.visibility = if (sel.kind == LayerKind.TEXT) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun attachLayerView(layer: StoryLayer) {
+        val wrapper = FrameLayout(activity).apply {
+            clipToOutline = true
+            clipChildren = true
+            pivotX = 0f
+            pivotY = 0f
+        }
+
+        when (layer.kind) {
+            LayerKind.PHOTO -> {
+                val iv = ImageView(activity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layer.uri?.let { u ->
+                        val bmp = previewCache[u.toString()] ?: thumbCache[u.toString()]
+                        if (bmp != null) setImageBitmap(bmp)
+                    }
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                layer.mediaContent = iv
+                wrapper.addView(iv)
+            }
+            LayerKind.VIDEO -> {
+                val tv = TextureView(activity).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                layer.textureView = tv
+                layer.mediaContent = tv
+                wrapper.addView(tv)
+                tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        val u = layer.uri ?: return
+                        try {
+                            val mp = MediaPlayer().apply {
+                                setSurface(Surface(st))
+                                setDataSource(activity, u)
+                                isLooping = true
+                                val vol = if (layer.muted) 0f else 1f
+                                setVolume(vol, vol)
+                                setOnPreparedListener { p ->
+                                    if (isOpen) p.start()
+                                }
+                                prepareAsync()
+                            }
+                            layer.player = mp
+                        } catch (_: Exception) {
+                        }
+                    }
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        try {
+                            layer.player?.stop()
+                            layer.player?.release()
+                        } catch (_: Exception) {
+                        }
+                        layer.player = null
+                        return true
+                    }
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                }
+            }
+            LayerKind.TEXT, LayerKind.MUSIC_STICKER -> {
+                val tv = TextView(activity).apply {
+                    setTypeface(typeface, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER
+                    )
+                }
+                layer.mediaContent = tv
+                wrapper.addView(tv)
+            }
+        }
+
+        layer.view = wrapper
+        stageFrame.addView(wrapper)
+        applyLayerShapeAndSize(layer)
+        applyLayerTransform(layer)
+        wrapper.post {
+            if (layer.view === wrapper) {
+                applyLayerTransform(layer)
+                if (selectedLayerId == layer.id) updateSelectionUi()
+            }
+        }
+        bringChromeAboveLayers()
+    }
+
+    private fun updateTextLayerVisual(layer: StoryLayer) {
+        val tv = layer.mediaContent as? TextView ?: return
+        if (layer.kind == LayerKind.MUSIC_STICKER) {
+            tv.text = "♫  ${layer.text}"
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            tv.setTextColor(Color.WHITE)
+            tv.setPadding(dp(13), dp(8), dp(13), dp(8))
+            tv.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor("#D90A0C12"))
+                setStroke(dp(1), Color.parseColor("#55FF4D2A"))
+            }
+        } else {
+            tv.text = layer.text
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            tv.setPadding(dp(13), dp(7), dp(13), dp(7))
+            when (layer.textStyle) {
+                TextStyleMode.PILL_LIGHT -> {
+                    tv.setTextColor(Color.parseColor("#09090B"))
+                    tv.background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12).toFloat()
+                        setColor(Color.parseColor("#EBFFFFFF"))
+                    }
+                }
+                TextStyleMode.VERMILION -> {
+                    tv.setTextColor(Color.WHITE)
+                    tv.background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12).toFloat()
+                        setColor(Color.parseColor("#FF4D2A"))
+                    }
+                }
+                TextStyleMode.CLEAN -> {
+                    tv.setTextColor(Color.WHITE)
+                    tv.background = null
+                    tv.setShadowLayer(dpF(6f), 0f, dpF(2f), Color.BLACK)
+                }
+                TextStyleMode.PILL_DARK -> {
+                    tv.setTextColor(Color.WHITE)
+                    tv.background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12).toFloat()
+                        setColor(Color.parseColor("#CC0A0C12"))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyLayerShapeAndSize(layer: StoryLayer) {
+        val wrapper = layer.view ?: return
+        val sw = stageW().toFloat()
+        if (layer.kind == LayerKind.TEXT || layer.kind == LayerKind.MUSIC_STICKER) {
+            updateTextLayerVisual(layer)
+            wrapper.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+            wrapper.setPadding(0, 0, 0, 0)
+            wrapper.background = null
+            wrapper.outlineProvider = ViewOutlineProvider.BACKGROUND
+            return
+        }
+
+        val aspect = if (layer.shape == LayerShape.CIRCLE) 1f else layer.aspect
+        val w = max(dp(44), (layer.widthFrac * sw).toInt())
+        val h = max(dp(44), (w / aspect).toInt())
+        val content = layer.mediaContent
+
+        when (layer.shape) {
+            LayerShape.POLAROID -> {
+                val pad = max(dp(5), (w * 0.055f).toInt())
+                val bot = max(dp(18), (w * 0.19f).toInt())
+                wrapper.layoutParams = FrameLayout.LayoutParams(w + pad * 2, h + pad + bot)
+                wrapper.setPadding(pad, pad, pad, bot)
+                wrapper.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(7).toFloat()
+                    setColor(Color.WHITE)
+                }
+                wrapper.elevation = dp(6).toFloat()
+                wrapper.clipToOutline = false
+                content?.outlineProvider = ViewOutlineProvider.BACKGROUND
+            }
+            LayerShape.CIRCLE -> {
+                wrapper.layoutParams = FrameLayout.LayoutParams(w, w)
+                wrapper.setPadding(dp(2), dp(2), dp(2), dp(2))
+                wrapper.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.WHITE)
+                }
+                wrapper.elevation = dp(5).toFloat()
+                wrapper.clipToOutline = true
+                wrapper.outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setOval(0, 0, view.width, view.height)
+                    }
+                }
+            }
+            else -> {
+                val rad = if (layer.shape == LayerShape.ROUNDED) min(w, h) * 0.11f else dpF(4f)
+                wrapper.layoutParams = FrameLayout.LayoutParams(w, h)
+                wrapper.setPadding(0, 0, 0, 0)
+                wrapper.background = null
+                wrapper.elevation = dp(5).toFloat()
+                wrapper.clipToOutline = true
+                wrapper.outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, rad)
+                    }
+                }
+            }
+        }
+        content?.scaleX = if (layer.flipX) -1f else 1f
+    }
+
+    private fun applyLayerTransform(layer: StoryLayer) {
+        val v = layer.view ?: return
+        val sw = stageW().toFloat()
+        val sh = stageH().toFloat()
+        val lw = if (v.width > 0) v.width.toFloat() else (v.layoutParams.width.takeIf { it > 0 }?.toFloat() ?: sw * layer.widthFrac)
+        val lh = if (v.height > 0) v.height.toFloat() else (v.layoutParams.height.takeIf { it > 0 }?.toFloat() ?: lw / layer.aspect)
+        v.pivotX = lw / 2f
+        v.pivotY = lh / 2f
+        v.translationX = layer.cx * sw - lw / 2f
+        v.translationY = layer.cy * sh - lh / 2f
+        v.scaleX = layer.scale
+        v.scaleY = layer.scale
+        v.rotation = layer.rotationDeg
+    }
+
+    private fun updateSelectionUi() {
+        val sel = selectedLayer()
+        val v = sel?.view
+        if (sel == null || v == null || isPreviewMode) {
+            selectionBox.visibility = View.GONE
+            cornerKnob.visibility = View.GONE
+            return
+        }
+        val sw = stageW().toFloat()
+        val sh = stageH().toFloat()
+        val lw = if (v.width > 0) v.width.toFloat() else (v.layoutParams.width.takeIf { it > 0 }?.toFloat() ?: dp(140).toFloat())
+        val lh = if (v.height > 0) v.height.toFloat() else (v.layoutParams.height.takeIf { it > 0 }?.toFloat() ?: dp(80).toFloat())
+        val boxW = (lw * sel.scale + dp(10)).toInt()
+        val boxH = (lh * sel.scale + dp(10)).toInt()
+        val curLp = selectionBox.layoutParams as? FrameLayout.LayoutParams
+        if (curLp == null || curLp.width != boxW || curLp.height != boxH) {
+            selectionBox.layoutParams = FrameLayout.LayoutParams(boxW, boxH)
+        }
+        selectionBox.pivotX = boxW / 2f
+        selectionBox.pivotY = boxH / 2f
+        selectionBox.translationX = sel.cx * sw - boxW / 2f
+        selectionBox.translationY = sel.cy * sh - boxH / 2f
+        selectionBox.rotation = sel.rotationDeg
+        selectionBox.visibility = View.VISIBLE
+
+        val knobSize = dp(24)
+        val knobLp = cornerKnob.layoutParams as? FrameLayout.LayoutParams
+        if (knobLp == null || knobLp.width != knobSize || knobLp.height != knobSize) {
+            cornerKnob.layoutParams = FrameLayout.LayoutParams(knobSize, knobSize)
+        }
+        val rx = boxW / 2f
+        val ry = boxH / 2f
+        val rad = sel.rotationDeg * PI / 180.0
+        val kx = sel.cx * sw + (rx * cos(rad) - ry * sin(rad)).toFloat()
+        val ky = sel.cy * sh + (rx * sin(rad) + ry * cos(rad)).toFloat()
+        cornerKnob.translationX = kx - knobSize / 2f
+        cornerKnob.translationY = ky - knobSize / 2f
+        cornerKnob.visibility = View.VISIBLE
+        bringChromeAboveLayers()
+    }
+
+    private fun setupStageInteractions() {
+        // Native Drag & Drop receiver from bottom "All Media" tray straight to exact (x, y)!
+        stageFrame.setOnDragListener { _, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> true
+                DragEvent.ACTION_DRAG_ENTERED -> {
+                    stageFrame.background = makeStageGradient(highlight = true)
+                    true
+                }
+                DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                    stageFrame.background = makeStageGradient(highlight = false)
+                    true
+                }
+                DragEvent.ACTION_DROP -> {
+                    stageFrame.background = makeStageGradient(highlight = false)
+                    val assetId = event.clipData?.getItemAt(0)?.text?.toString()
+                    val asset = pickedAssets.find { it.id == assetId }
+                    if (asset != null) {
+                        val dropCx = (event.x / max(1, stageFrame.width)).coerceIn(0.1f, 0.9f)
+                        val dropCy = (event.y / max(1, stageFrame.height)).coerceIn(0.1f, 0.9f)
+                        dropAssetOnCanvas(asset, dropCx, dropCy)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        // Ultra-smooth GPU Multi-touch listener (NO lag, NO redraw!)
+        stageFrame.setOnTouchListener { _, event ->
+            if (isPreviewMode) return@setOnTouchListener true
+            val sw = max(1, stageFrame.width).toFloat()
+            val sh = max(1, stageFrame.height).toFloat()
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val x = event.x
+                    val y = event.y
+                    val sel = selectedLayer()
+                    if (sel != null && isOnKnob(x, y)) {
+                        pushUndo()
+                        activeLayer = sel
+                        gestureMode = 2
+                        val cxPx = sel.cx * sw
+                        val cyPx = sel.cy * sh
+                        startDist = max(16f, hypot(x - cxPx, y - cyPx))
+                        startAngle = atan2(y - cyPx, x - cxPx)
+                        origScale = sel.scale
+                        origRot = sel.rotationDeg
+                        return@setOnTouchListener true
+                    }
+                    val hit = hitTestLayer(x, y)
+                    if (hit != null) {
+                        pushUndo()
+                        selectedLayerId = hit.id
+                        activeLayer = hit
+                        layers.remove(hit)
+                        layers.add(hit)
+                        hit.view?.bringToFront()
+                        gestureMode = 1
+                        lastX = x
+                        lastY = y
+                        trashPill.visibility = View.VISIBLE
+                        updateSelectionUi()
+                        updateLayerToolbar()
+                    } else {
+                        selectedLayerId = null
+                        activeLayer = null
+                        gestureMode = 0
+                        updateSelectionUi()
+                        updateLayerToolbar()
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    val target = activeLayer ?: selectedLayer()
+                    if (target != null && event.pointerCount >= 2) {
+                        activeLayer = target
+                        gestureMode = 3
+                        trashPill.visibility = View.GONE
+                        val dx = event.getX(1) - event.getX(0)
+                        val dy = event.getY(1) - event.getY(0)
+                        startDist = max(16f, hypot(dx, dy))
+                        startAngle = atan2(dy, dx)
+                        origScale = target.scale
+                        origRot = target.rotationDeg
+                        lastMidX = (event.getX(0) + event.getX(1)) / 2f
+                        lastMidY = (event.getY(0) + event.getY(1)) / 2f
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val target = activeLayer ?: return@setOnTouchListener true
+                    when (gestureMode) {
+                        1 -> {
+                            target.cx += (event.x - lastX) / sw
+                            target.cy += (event.y - lastY) / sh
+                            lastX = event.x
+                            lastY = event.y
+                            val sx = abs(target.cx - 0.5f) < 0.028f
+                            val sy = abs(target.cy - 0.5f) < 0.024f
+                            if (sx) target.cx = 0.5f
+                            if (sy) target.cy = 0.5f
+                            snapLineX.visibility = if (sx) View.VISIBLE else View.GONE
+                            snapLineY.visibility = if (sy) View.VISIBLE else View.GONE
+                            overTrash = event.y > sh - dpF(42f)
+                            (trashPill.background as? GradientDrawable)?.setColor(
+                                if (overTrash) Color.parseColor("#E11D48") else Color.parseColor("#CC000000")
+                            )
+                            trashPill.text = if (overTrash) "Release to delete" else "Drop to delete"
+                            applyLayerTransform(target)
+                            updateSelectionUi()
+                        }
+                        2 -> {
+                            val cxPx = target.cx * sw
+                            val cyPx = target.cy * sh
+                            val dist = max(16f, hypot(event.x - cxPx, event.y - cyPx))
+                            val angle = atan2(event.y - cyPx, event.x - cxPx)
+                            target.scale = (origScale * (dist / startDist)).coerceIn(0.2f, 5.5f)
+                            var deg = origRot + ((angle - startAngle) * 180f / PI.toFloat())
+                            for (snap in floatArrayOf(-180f, -90f, 0f, 90f, 180f)) {
+                                if (abs(deg - snap) < 4f) deg = snap
+                            }
+                            target.rotationDeg = deg
+                            applyLayerTransform(target)
+                            updateSelectionUi()
+                        }
+                        3 -> if (event.pointerCount >= 2) {
+                            val dx = event.getX(1) - event.getX(0)
+                            val dy = event.getY(1) - event.getY(0)
+                            val dist = max(16f, hypot(dx, dy))
+                            val angle = atan2(dy, dx)
+                            val midX = (event.getX(0) + event.getX(1)) / 2f
+                            val midY = (event.getY(0) + event.getY(1)) / 2f
+                            target.scale = (origScale * (dist / startDist)).coerceIn(0.2f, 5.5f)
+                            var deg = origRot + ((angle - startAngle) * 180f / PI.toFloat())
+                            for (snap in floatArrayOf(-180f, -90f, 0f, 90f, 180f)) {
+                                if (abs(deg - snap) < 4f) deg = snap
+                            }
+                            target.rotationDeg = deg
+                            target.cx += (midX - lastMidX) / sw
+                            target.cy += (midY - lastMidY) / sh
+                            lastMidX = midX
+                            lastMidY = midY
+                            applyLayerTransform(target)
+                            updateSelectionUi()
+                        }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (gestureMode == 1 && overTrash && activeLayer != null) {
+                        removeLayer(activeLayer!!, saveUndo = false)
+                        Toast.makeText(activity, "Removed from story", Toast.LENGTH_SHORT).show()
+                    }
+                    trashPill.visibility = View.GONE
+                    snapLineX.visibility = View.GONE
+                    snapLineY.visibility = View.GONE
+                    overTrash = false
+                    gestureMode = 0
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun isOnKnob(x: Float, y: Float): Boolean {
+        if (cornerKnob.visibility != View.VISIBLE) return false
+        val cx = cornerKnob.translationX + cornerKnob.width / 2f
+        val cy = cornerKnob.translationY + cornerKnob.height / 2f
+        return hypot(x - cx, y - cy) <= dpF(28f)
+    }
+
+    private fun hitTestLayer(px: Float, py: Float): StoryLayer? {
+        val sw = stageW().toFloat()
+        val sh = stageH().toFloat()
+        for (i in layers.indices.reversed()) {
+            val l = layers[i]
+            val v = l.view ?: continue
+            val lw = if (v.width > 0) v.width.toFloat() else dp(120).toFloat()
+            val lh = if (v.height > 0) v.height.toFloat() else dp(80).toFloat()
+            val dx = px - l.cx * sw
+            val dy = py - l.cy * sh
+            val rad = -l.rotationDeg * PI / 180.0
+            val lx = (dx * cos(rad) - dy * sin(rad)).toFloat() / l.scale
+            val ly = (dx * sin(rad) + dy * cos(rad)).toFloat() / l.scale
+            if (abs(lx) <= lw / 2f + dpF(12f) && abs(ly) <= lh / 2f + dpF(12f)) {
+                return l
+            }
+        }
+        return null
+    }
+
+    private fun dropAssetOnCanvas(asset: MediaAsset, cx: Float, cy: Float) {
+        pushUndo()
+        val layer = StoryLayer(
+            kind = if (asset.isVideo) LayerKind.VIDEO else LayerKind.PHOTO,
+            uri = asset.uri,
+            aspect = asset.aspect,
+            cx = cx,
+            cy = cy,
+            widthFrac = if (asset.aspect > 1.25f) 0.72f else 0.56f,
+            rotationDeg = ((Math.random() - 0.5) * 8.0).toFloat(),
+            muted = true,
+            shape = LayerShape.ROUNDED
+        )
+        layers.add(layer)
+        attachLayerView(layer)
+        selectedLayerId = layer.id
+        updateEmptyState()
+        updateSelectionUi()
+        updateLayerToolbar()
+    }
+
+    private fun removeLayer(layer: StoryLayer, saveUndo: Boolean) {
+        if (saveUndo) pushUndo()
+        try {
+            layer.player?.stop()
+            layer.player?.release()
+        } catch (_: Exception) {
+        }
+        layer.player = null
+        layer.view?.let { stageFrame.removeView(it) }
+        layers.remove(layer)
+        if (selectedLayerId == layer.id) selectedLayerId = null
+        updateEmptyState()
+        updateSelectionUi()
+        updateLayerToolbar()
+    }
+
+    private fun makeStageGradient(highlight: Boolean): GradientDrawable {
+        val theme = bgThemes[currentBgIndex]
+        return GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(theme.startColor, theme.endColor)
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpF(20f)
+            setStroke(
+                dp(if (highlight) 3 else 1),
+                if (highlight) Color.parseColor("#FF4D2A") else Color.parseColor("#2EFFFFFF")
+            )
         }
     }
 
@@ -577,6 +1532,7 @@ class InstaStoryController(
         rootLayout.setBackgroundColor(bg)
         drawerHeader.setTextColor(fg)
         layerToolbar.setBackgroundColor(if (light) Color.parseColor("#ECEDF2") else Color.parseColor("#0A0C11"))
+        stageFrame.background = makeStageGradient(false)
 
         btnBack.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -585,7 +1541,7 @@ class InstaStoryController(
         }
         btnBack.setColorFilter(fg)
 
-        listOf(btnText, btnBg, btnLayouts).forEach { pill ->
+        listOf(btnUndo, btnText, btnMusic, btnBg, btnLayouts, btnPreview).forEach { pill ->
             pill.setTextColor(fg)
             pill.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -595,62 +1551,151 @@ class InstaStoryController(
             }
         }
 
-        val trayPanel = rootLayout.findViewWithTag<LinearLayout>("tray_panel")
-        trayPanel?.background = GradientDrawable().apply {
+        trayPanel.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadii = floatArrayOf(
-                dp(20).toFloat(), dp(20).toFloat(),
-                dp(20).toFloat(), dp(20).toFloat(),
-                0f, 0f, 0f, 0f
+                dpF(20f), dpF(20f), dpF(20f), dpF(20f), 0f, 0f, 0f, 0f
             )
             setColor(panelBg)
             setStroke(dp(1), stroke)
         }
-
-        renderDrawer()
-        storyView.invalidate()
     }
 
     private fun renderDrawer() {
         if (!built) return
-        drawerContent.removeAllViews()
+        drawerBody.removeAllViews()
         val light = isLight()
 
         when (drawerMode) {
+            "music" -> {
+                drawerHeader.text = "Story Music"
+                drawerAction.text = "Media ›"
+                drawerAction.setTextColor(Color.parseColor("#FF4D2A"))
+
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                val pickBtn = TextView(activity).apply {
+                    text = if (musicUri == null) "+ Pick Local Song" else "Change Song"
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    setPadding(dp(13), dp(9), dp(13), dp(9))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(999).toFloat()
+                        setColor(Color.parseColor("#FF4D2A"))
+                    }
+                    setOnClickListener { onPickAudio() }
+                }
+                row.addView(pickBtn)
+
+                if (musicUri != null) {
+                    val playBtn = makeDrawerBtn(if (musicPlaying) "Pause" else "Play") {
+                        val mp = musicPlayer ?: return@makeDrawerBtn
+                        if (musicPlaying) {
+                            mp.pause()
+                            musicPlaying = false
+                        } else if (musicPrepared) {
+                            mp.start()
+                            musicPlaying = true
+                        }
+                        renderDrawer()
+                    }
+                    val stickerBtn = makeDrawerBtn(if (showMusicSticker) "Sticker ON" else "Sticker OFF") {
+                        showMusicSticker = !showMusicSticker
+                        ensureMusicStickerState()
+                        renderDrawer()
+                    }
+                    val removeBtn = makeDrawerBtn("Remove") {
+                        try {
+                            musicPlayer?.release()
+                        } catch (_: Exception) {
+                        }
+                        musicPlayer = null
+                        musicUri = null
+                        musicTitle = ""
+                        musicPlaying = false
+                        ensureMusicStickerState()
+                        renderDrawer()
+                    }
+                    row.addView(playBtn)
+                    row.addView(stickerBtn)
+                    row.addView(removeBtn)
+                }
+                drawerBody.addView(row)
+
+                if (musicUri != null) {
+                    val titleTv = TextView(activity).apply {
+                        text = "♫ $musicTitle · Start ${formatDuration(musicStartMs.toLong())}"
+                        setTextColor(if (light) Color.parseColor("#18181B") else Color.parseColor("#E4E4E7"))
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(8), 0, dp(2))
+                    }
+                    val seek = SeekBar(activity).apply {
+                        max = max(1, musicDurationMs)
+                        progress = musicStartMs
+                        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                                if (fromUser) {
+                                    musicStartMs = p
+                                    titleTv.text = "♫ $musicTitle · Start ${formatDuration(p.toLong())}"
+                                }
+                            }
+                            override fun onStartTrackingTouch(sb: SeekBar?) {}
+                            override fun onStopTrackingTouch(sb: SeekBar?) {
+                                try {
+                                    musicPlayer?.seekTo(musicStartMs)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        })
+                    }
+                    drawerBody.addView(titleTv)
+                    drawerBody.addView(seek)
+                }
+            }
             "bg" -> {
                 drawerHeader.text = "Backdrop"
-                drawerAction.text = "Photos ›"
+                drawerAction.text = "Media ›"
                 drawerAction.setTextColor(Color.parseColor("#FF4D2A"))
+                val scroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
+                val strip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                 bgThemes.forEachIndexed { idx, theme ->
                     val active = idx == currentBgIndex
-                    val dot = View(activity).apply {
+                    strip.addView(View(activity).apply {
                         background = GradientDrawable(
                             GradientDrawable.Orientation.TL_BR,
                             intArrayOf(theme.startColor, theme.endColor)
                         ).apply {
                             shape = GradientDrawable.RECTANGLE
                             cornerRadius = dp(12).toFloat()
-                            setStroke(
-                                dp(if (active) 3 else 1),
-                                if (active) Color.parseColor("#FF4D2A") else Color.parseColor("#44FFFFFF")
-                            )
+                            setStroke(dp(if (active) 3 else 1), if (active) Color.parseColor("#FF4D2A") else Color.parseColor("#44FFFFFF"))
                         }
-                        layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-                            marginEnd = dp(9)
-                        }
+                        layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(9) }
                         setOnClickListener {
                             currentBgIndex = idx
+                            stageFrame.background = makeStageGradient(false)
                             renderDrawer()
-                            storyView.invalidate()
                         }
-                    }
-                    drawerContent.addView(dot)
+                    })
                 }
+                scroll.addView(strip)
+                drawerBody.addView(scroll)
             }
             "layouts" -> {
                 drawerHeader.text = "Quick Arrange"
-                drawerAction.text = "Photos ›"
+                drawerAction.text = "Media ›"
                 drawerAction.setTextColor(Color.parseColor("#FF4D2A"))
+                val scroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
+                val strip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                 listOf(
                     "scatter" to "Scatter",
                     "polaroid" to "Polaroid Stack",
@@ -658,12 +1703,12 @@ class InstaStoryController(
                     "triple" to "Triple 3",
                     "quad" to "Grid 2×2"
                 ).forEach { (key, label) ->
-                    val chip = TextView(activity).apply {
+                    strip.addView(TextView(activity).apply {
                         text = label
                         setTextColor(if (light) Color.parseColor("#18181B") else Color.WHITE)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                         setTypeface(typeface, Typeface.BOLD)
-                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        setPadding(dp(14), dp(9), dp(14), dp(9))
                         background = GradientDrawable().apply {
                             shape = GradientDrawable.RECTANGLE
                             cornerRadius = dp(999).toFloat()
@@ -675,16 +1720,23 @@ class InstaStoryController(
                             LinearLayout.LayoutParams.WRAP_CONTENT
                         ).apply { marginEnd = dp(8) }
                         setOnClickListener { applyQuickArrange(key) }
-                    }
-                    drawerContent.addView(chip)
+                    })
                 }
+                scroll.addView(strip)
+                drawerBody.addView(scroll)
             }
             else -> {
-                drawerHeader.text = "All Photos (${pickedAssets.size})"
-                drawerAction.text = "Pinch · Twist · Drag"
+                drawerHeader.text = "All Media (${pickedAssets.size})"
+                drawerAction.text = "Drag to place · Pinch & twist"
                 drawerAction.setTextColor(Color.parseColor("#8A8F9D"))
 
-                // "+ Add Photos" tile
+                val scroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
+                val strip = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+
+                // "+ Add Photo / Video" tile
                 val addBtn = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
@@ -694,12 +1746,10 @@ class InstaStoryController(
                         setColor(if (light) Color.parseColor("#FFF1EE") else Color.parseColor("#2A1310"))
                         setStroke(dp(1), Color.parseColor("#FF4D2A"))
                     }
-                    layoutParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply {
-                        marginEnd = dp(9)
-                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(9) }
                     isClickable = true
                     isFocusable = true
-                    setOnClickListener { onPickImages() }
+                    setOnClickListener { onPickMedia() }
                 }
                 addBtn.addView(TextView(activity).apply {
                     text = "+"
@@ -710,12 +1760,12 @@ class InstaStoryController(
                 })
                 addBtn.addView(TextView(activity).apply {
                     text = "Add"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
                     setTextColor(Color.parseColor("#FF4D2A"))
                     setTypeface(typeface, Typeface.BOLD)
                     gravity = Gravity.CENTER
                 })
-                drawerContent.addView(addBtn)
+                strip.addView(addBtn)
 
                 pickedAssets.forEach { asset ->
                     val frame = FrameLayout(activity).apply {
@@ -724,20 +1774,9 @@ class InstaStoryController(
                             shape = GradientDrawable.RECTANGLE
                             cornerRadius = dp(13).toFloat()
                             setColor(Color.parseColor("#181B24"))
-                            setStroke(dp(1), Color.parseColor("#2FFFFFFF"))
+                            setStroke(dp(1), Color.parseColor("#33FFFFFF"))
                         }
-                        layoutParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply {
-                            marginEnd = dp(8)
-                        }
-                        isClickable = true
-                        isFocusable = true
-                        setOnClickListener {
-                            addPhotoLayer(
-                                asset,
-                                0.5f + ((Math.random() - 0.5) * 0.16).toFloat(),
-                                0.48f + ((Math.random() - 0.5) * 0.16).toFloat()
-                            )
-                        }
+                        layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(8) }
                     }
                     val iv = ImageView(activity).apply {
                         scaleType = ImageView.ScaleType.CENTER_CROP
@@ -748,82 +1787,165 @@ class InstaStoryController(
                         )
                     }
                     frame.addView(iv)
-                    drawerContent.addView(frame)
+
+                    if (asset.isVideo) {
+                        frame.addView(TextView(activity).apply {
+                            text = formatDuration(asset.durationMs)
+                            setTextColor(Color.WHITE)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
+                            setTypeface(typeface, Typeface.BOLD)
+                            setPadding(dp(4), dp(1), dp(4), dp(1))
+                            background = GradientDrawable().apply {
+                                shape = GradientDrawable.RECTANGLE
+                                cornerRadius = dp(6).toFloat()
+                                setColor(Color.parseColor("#BB000000"))
+                            }
+                            layoutParams = FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.WRAP_CONTENT,
+                                FrameLayout.LayoutParams.WRAP_CONTENT,
+                                Gravity.BOTTOM or Gravity.END
+                            ).apply { bottomMargin = dp(3); rightMargin = dp(3) }
+                        })
+                    }
+
+                    // Drag upward straight onto the story OR tap to place!
+                    var dX = 0f
+                    var dY = 0f
+                    var dragging = false
+                    frame.setOnTouchListener { v, ev ->
+                        when (ev.action) {
+                            MotionEvent.ACTION_DOWN -> {
+                                dX = ev.x
+                                dY = ev.y
+                                dragging = false
+                                false
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                if (!dragging && abs(ev.y - dY) > dp(10) && abs(ev.y - dY) > abs(ev.x - dX)) {
+                                    dragging = true
+                                    startAssetDrag(v, asset.id)
+                                    true
+                                } else false
+                            }
+                            else -> false
+                        }
+                    }
+                    frame.setOnLongClickListener { v ->
+                        startAssetDrag(v, asset.id)
+                        true
+                    }
+                    frame.setOnClickListener {
+                        dropAssetOnCanvas(
+                            asset,
+                            0.5f + ((Math.random() - 0.5) * 0.16).toFloat(),
+                            0.48f + ((Math.random() - 0.5) * 0.16).toFloat()
+                        )
+                    }
+
+                    strip.addView(frame)
                 }
+
+                scroll.addView(strip)
+                drawerBody.addView(scroll)
             }
         }
     }
 
-    private fun applyQuickArrange(mode: String) {
-        val photoPool = layers.filter { it.isPhoto && it.uri != null }.map {
-            PhotoAsset(it.uri!!, it.aspect)
-        }.ifEmpty { pickedAssets.toList() }
+    private fun makeDrawerBtn(label: String, onClick: () -> Unit): TextView {
+        return TextView(activity).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor("#1D212E"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(6) }
+            setOnClickListener { onClick() }
+        }
+    }
 
-        if (photoPool.isEmpty()) {
-            Toast.makeText(activity, "Add some photos first!", Toast.LENGTH_SHORT).show()
+    private fun startAssetDrag(view: View, assetId: String) {
+        val clip = ClipData.newPlainText("ryft_media", assetId)
+        val shadow = View.DragShadowBuilder(view)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            view.startDragAndDrop(clip, shadow, assetId, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            view.startDrag(clip, shadow, assetId, 0)
+        }
+    }
+
+    private fun applyQuickArrange(mode: String) {
+        val existingMedia = layers.filter { it.kind == LayerKind.PHOTO || it.kind == LayerKind.VIDEO }
+        val pool = if (existingMedia.isNotEmpty()) {
+            existingMedia.mapNotNull { l -> l.uri?.let { MediaAsset(uri = it, isVideo = l.kind == LayerKind.VIDEO, aspect = l.aspect) } }
+        } else {
+            pickedAssets.toList()
+        }
+        if (pool.isEmpty()) {
+            Toast.makeText(activity, "Add photos or videos first!", Toast.LENGTH_SHORT).show()
             return
         }
-        val textLayers = layers.filter { !it.isPhoto }
-        fun pick(i: Int) = photoPool[i % photoPool.size]
+        pushUndo()
+        val keepOverlays = layers.filter { it.kind == LayerKind.TEXT || it.kind == LayerKind.MUSIC_STICKER }
+        releaseAllVideoPlayers()
+        layers.clear()
+        stageFrame.removeAllViews()
+        reAddChromeLayers()
 
+        fun pick(i: Int) = pool[i % pool.size]
         val arranged = when (mode) {
             "split" -> listOf(
-                StoryLayer(isPhoto = true, uri = pick(0).uri, aspect = pick(0).aspect, cx = 0.5f, cy = 0.27f, widthFrac = 0.88f, rotationDeg = 0f, shape = LayerShape.ROUNDED),
-                StoryLayer(isPhoto = true, uri = pick(1).uri, aspect = pick(1).aspect, cx = 0.5f, cy = 0.72f, widthFrac = 0.88f, rotationDeg = 0f, shape = LayerShape.ROUNDED)
+                StoryLayer(kind = if (pick(0).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(0).uri, aspect = pick(0).aspect, cx = 0.5f, cy = 0.27f, widthFrac = 0.88f, shape = LayerShape.ROUNDED),
+                StoryLayer(kind = if (pick(1).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(1).uri, aspect = pick(1).aspect, cx = 0.5f, cy = 0.72f, widthFrac = 0.88f, shape = LayerShape.ROUNDED)
             )
             "triple" -> listOf(
-                StoryLayer(isPhoto = true, uri = pick(0).uri, aspect = pick(0).aspect, cx = 0.5f, cy = 0.28f, widthFrac = 0.88f, rotationDeg = -1.5f, shape = LayerShape.ROUNDED),
-                StoryLayer(isPhoto = true, uri = pick(1).uri, aspect = pick(1).aspect, cx = 0.28f, cy = 0.68f, widthFrac = 0.44f, rotationDeg = -3f, shape = LayerShape.POLAROID),
-                StoryLayer(isPhoto = true, uri = pick(2).uri, aspect = pick(2).aspect, cx = 0.72f, cy = 0.70f, widthFrac = 0.44f, rotationDeg = 3.5f, shape = LayerShape.POLAROID)
+                StoryLayer(kind = if (pick(0).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(0).uri, aspect = pick(0).aspect, cx = 0.5f, cy = 0.28f, widthFrac = 0.88f, rotationDeg = -1.5f, shape = LayerShape.ROUNDED),
+                StoryLayer(kind = if (pick(1).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(1).uri, aspect = pick(1).aspect, cx = 0.28f, cy = 0.68f, widthFrac = 0.44f, rotationDeg = -3f, shape = LayerShape.POLAROID),
+                StoryLayer(kind = if (pick(2).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(2).uri, aspect = pick(2).aspect, cx = 0.72f, cy = 0.70f, widthFrac = 0.44f, rotationDeg = 3.5f, shape = LayerShape.POLAROID)
             )
-            "quad" -> listOf(
-                0.27f to 0.30f, 0.73f to 0.30f, 0.27f to 0.68f, 0.73f to 0.68f
-            ).mapIndexed { i, (cx, cy) ->
-                StoryLayer(isPhoto = true, uri = pick(i).uri, aspect = pick(i).aspect, cx = cx, cy = cy, widthFrac = 0.44f, rotationDeg = if (i % 2 == 0) -2f else 2f, shape = LayerShape.ROUNDED)
+            "quad" -> listOf(0.27f to 0.30f, 0.73f to 0.30f, 0.27f to 0.68f, 0.73f to 0.68f).mapIndexed { i, (cx, cy) ->
+                StoryLayer(kind = if (pick(i).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(i).uri, aspect = pick(i).aspect, cx = cx, cy = cy, widthFrac = 0.44f, rotationDeg = if (i % 2 == 0) -2f else 2f, shape = LayerShape.ROUNDED)
             }
-            "polaroid" -> {
-                val cnt = min(3, photoPool.size)
-                (0 until cnt).map { i ->
-                    StoryLayer(
-                        isPhoto = true,
-                        uri = pick(i).uri,
-                        aspect = pick(i).aspect,
-                        cx = 0.5f + (i - (cnt - 1) / 2f) * 0.08f,
-                        cy = 0.32f + i * 0.16f,
-                        widthFrac = 0.74f,
-                        rotationDeg = if (i % 2 == 0) -5f else 5f,
-                        shape = LayerShape.POLAROID
-                    )
-                }
+            "polaroid" -> (0 until min(3, pool.size)).map { i ->
+                StoryLayer(kind = if (pick(i).isVideo) LayerKind.VIDEO else LayerKind.PHOTO, uri = pick(i).uri, aspect = pick(i).aspect, cx = 0.5f + (i - 1) * 0.08f, cy = 0.32f + i * 0.16f, widthFrac = 0.72f, rotationDeg = if (i % 2 == 0) -5f else 5f, shape = LayerShape.POLAROID)
             }
-            else -> {
-                val cnt = min(max(4, photoPool.size), 12)
-                (0 until cnt).map { i ->
-                    StoryLayer(
-                        isPhoto = true,
-                        uri = pick(i).uri,
-                        aspect = pick(i).aspect,
-                        cx = 0.26f + ((i * 37) % 48) / 100f,
-                        cy = 0.22f + ((i * 29) % 56) / 100f,
-                        widthFrac = 0.54f,
-                        rotationDeg = ((i * 19) % 28 - 14).toFloat(),
-                        shape = when (i % 3) {
-                            0 -> LayerShape.POLAROID
-                            1 -> LayerShape.ROUNDED
-                            else -> LayerShape.CIRCLE
-                        }
-                    )
-                }
+            else -> (0 until min(max(4, pool.size), 12)).map { i ->
+                StoryLayer(
+                    kind = if (pick(i).isVideo) LayerKind.VIDEO else LayerKind.PHOTO,
+                    uri = pick(i).uri,
+                    aspect = pick(i).aspect,
+                    cx = 0.26f + ((i * 37) % 48) / 100f,
+                    cy = 0.22f + ((i * 29) % 56) / 100f,
+                    widthFrac = 0.52f,
+                    rotationDeg = ((i * 19) % 28 - 14).toFloat(),
+                    shape = when (i % 3) {
+                        0 -> LayerShape.POLAROID
+                        1 -> LayerShape.ROUNDED
+                        else -> LayerShape.CIRCLE
+                    }
+                )
             }
         }
-
-        layers.clear()
-        layers.addAll(arranged)
-        layers.addAll(textLayers)
+        arranged.forEach {
+            layers.add(it)
+            attachLayerView(it)
+        }
+        keepOverlays.forEach {
+            layers.add(it)
+            attachLayerView(it)
+        }
         selectedLayerId = null
+        updateEmptyState()
+        updateSelectionUi()
         updateLayerToolbar()
-        storyView.invalidate()
-        Toast.makeText(activity, "Arranged! You can still drag, resize & rotate each photo", Toast.LENGTH_SHORT).show()
     }
 
     private fun promptTextDialog(existing: StoryLayer?) {
@@ -839,450 +1961,34 @@ class InstaStoryController(
             .setPositiveButton("Done") { _, _ ->
                 val txt = input.text.toString().trim()
                 if (txt.isEmpty()) return@setPositiveButton
+                pushUndo()
                 if (existing != null) {
                     existing.text = txt
+                    updateTextLayerVisual(existing)
                     selectedLayerId = existing.id
                 } else {
-                    val layer = StoryLayer(
-                        isPhoto = false,
-                        text = txt,
-                        textStyle = TextStyleMode.PILL_DARK,
-                        cx = 0.5f,
-                        cy = 0.5f,
-                        widthFrac = 0.62f
-                    )
-                    layers.add(layer)
-                    selectedLayerId = layer.id
+                    val l = StoryLayer(kind = LayerKind.TEXT, text = txt, textStyle = TextStyleMode.PILL_DARK, cx = 0.5f, cy = 0.5f)
+                    layers.add(l)
+                    attachLayerView(l)
+                    selectedLayerId = l.id
                 }
+                updateEmptyState()
+                updateSelectionUi()
                 updateLayerToolbar()
-                storyView.invalidate()
             }
             .setNeutralButton("Style") { _, _ ->
-                val target = existing ?: return@setNeutralButton
-                target.textStyle = TextStyleMode.values()[(target.textStyle.ordinal + 1) % TextStyleMode.values().size]
-                storyView.invalidate()
+                val t = existing ?: return@setNeutralButton
+                t.textStyle = TextStyleMode.values()[(t.textStyle.ordinal + 1) % TextStyleMode.values().size]
+                updateTextLayerVisual(t)
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun drawLayerOnCanvas(
-        canvas: Canvas,
-        layer: StoryLayer,
-        bmp: Bitmap?,
-        canvasW: Float,
-        canvasH: Float,
-        selected: Boolean
-    ) {
-        val outScale = canvasW / 1080f
-        canvas.save()
-        canvas.translate(layer.cx * canvasW, layer.cy * canvasH)
-        canvas.rotate(layer.rotationDeg)
-        canvas.scale(if (layer.flipX) -layer.scale else layer.scale, layer.scale)
-
-        if (layer.isPhoto && bmp != null && !bmp.isRecycled) {
-            val aspect = if (layer.shape == LayerShape.CIRCLE) 1f else (bmp.width.toFloat() / max(1, bmp.height))
-            val w = layer.widthFrac * canvasW
-            val h = w / aspect
-            val rect = RectF(-w / 2f, -h / 2f, w / 2f, h / 2f)
-
-            when (layer.shape) {
-                LayerShape.POLAROID -> {
-                    val pad = max(5f, w * 0.055f)
-                    val bot = max(16f, w * 0.19f)
-                    val card = RectF(rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + bot)
-                    val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.WHITE
-                        setShadowLayer(32f * outScale, 0f, 12f * outScale, Color.parseColor("#66000000"))
-                    }
-                    canvas.drawRoundRect(card, 18f * outScale, 18f * outScale, cardPaint)
-                    canvas.save()
-                    val path = Path().apply { addRoundRect(rect, 8f * outScale, 8f * outScale, Path.Direction.CW) }
-                    canvas.clipPath(path)
-                    canvas.drawBitmap(bmp, null, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                    canvas.restore()
-                }
-                LayerShape.CIRCLE -> {
-                    val r = w / 2f
-                    val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.parseColor("#F5FFFFFF")
-                        setShadowLayer(28f * outScale, 0f, 10f * outScale, Color.parseColor("#55000000"))
-                    }
-                    canvas.drawCircle(0f, 0f, r + 9f * outScale, ringPaint)
-                    canvas.save()
-                    val path = Path().apply { addCircle(0f, 0f, r, Path.Direction.CW) }
-                    canvas.clipPath(path)
-                    val cover = max(w / bmp.width, w / bmp.height)
-                    val dw = bmp.width * cover
-                    val dh = bmp.height * cover
-                    val dst = RectF(-dw / 2f, -dh / 2f, dw / 2f, dh / 2f)
-                    canvas.drawBitmap(bmp, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                    canvas.restore()
-                }
-                else -> {
-                    val rad = if (layer.shape == LayerShape.ROUNDED) min(w, h) * 0.11f else 10f * outScale
-                    val shPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.BLACK
-                        setShadowLayer(28f * outScale, 0f, 10f * outScale, Color.parseColor("#55000000"))
-                    }
-                    canvas.drawRoundRect(rect, rad, rad, shPaint)
-                    canvas.save()
-                    val path = Path().apply { addRoundRect(rect, rad, rad, Path.Direction.CW) }
-                    canvas.clipPath(path)
-                    canvas.drawBitmap(bmp, null, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                    canvas.restore()
-                }
-            }
-
-            if (selected) {
-                val inv = if (layer.flipX) -1f else 1f
-                canvas.scale(inv, 1f)
-                val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = dpF(1.6f) / layer.scale
-                    color = Color.WHITE
-                    pathEffect = DashPathEffect(floatArrayOf(dpF(5f) / layer.scale, dpF(4f) / layer.scale), 0f)
-                }
-                val selPad = if (layer.shape == LayerShape.POLAROID) max(5f, w * 0.055f) + dpF(4f) / layer.scale else dpF(5f) / layer.scale
-                val selBot = if (layer.shape == LayerShape.POLAROID) max(16f, w * 0.19f) + dpF(4f) / layer.scale else dpF(5f) / layer.scale
-                val selRect = RectF(rect.left - selPad, rect.top - selPad, rect.right + selPad, rect.bottom + selBot)
-                canvas.drawRoundRect(selRect, dpF(8f) / layer.scale, dpF(8f) / layer.scale, dashPaint)
-
-                // Corner Resize/Rotate Knob
-                val knobR = dpF(10f) / layer.scale
-                val knobFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FF4D2A") }
-                val knobStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = dpF(2f) / layer.scale
-                    color = Color.WHITE
-                }
-                canvas.drawCircle(selRect.right, selRect.bottom, knobR, knobFill)
-                canvas.drawCircle(selRect.right, selRect.bottom, knobR, knobStroke)
-            }
-        } else if (!layer.isPhoto && layer.text.isNotBlank()) {
-            val fontSize = canvasW * 0.056f
-            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = fontSize
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                textAlign = Paint.Align.CENTER
-                color = if (layer.textStyle == TextStyleMode.PILL_LIGHT) Color.parseColor("#09090B") else Color.WHITE
-            }
-            val tw = textPaint.measureText(layer.text)
-            val px = 38f * outScale
-            val py = 20f * outScale
-            val pill = RectF(-tw / 2f - px, -fontSize / 2f - py, tw / 2f + px, fontSize / 2f + py)
-
-            if (layer.textStyle != TextStyleMode.CLEAN) {
-                val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = when (layer.textStyle) {
-                        TextStyleMode.PILL_LIGHT -> Color.parseColor("#EBFFFFFF")
-                        TextStyleMode.VERMILION -> Color.parseColor("#FF4D2A")
-                        else -> Color.parseColor("#CC0A0C12")
-                    }
-                }
-                canvas.drawRoundRect(pill, 28f * outScale, 28f * outScale, pillPaint)
-            } else {
-                textPaint.setShadowLayer(20f * outScale, 0f, 4f * outScale, Color.parseColor("#BB000000"))
-            }
-            val fm = textPaint.fontMetrics
-            val baseline = -(fm.ascent + fm.descent) / 2f
-            canvas.drawText(layer.text, 0f, baseline, textPaint)
-
-            if (selected) {
-                val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = dpF(1.5f) / layer.scale
-                    color = Color.WHITE
-                    pathEffect = DashPathEffect(floatArrayOf(dpF(5f) / layer.scale, dpF(4f) / layer.scale), 0f)
-                }
-                val sr = RectF(pill.left - dpF(4f) / layer.scale, pill.top - dpF(4f) / layer.scale, pill.right + dpF(4f) / layer.scale, pill.bottom + dpF(4f) / layer.scale)
-                canvas.drawRoundRect(sr, dpF(8f) / layer.scale, dpF(8f) / layer.scale, dashPaint)
-            }
-        }
-        canvas.restore()
-    }
-
-    private inner class StoryCanvasView(context: Context) : View(context) {
-        private var snapX = false
-        private var snapY = false
-        private var dragging = false
-        private var overTrash = false
-
-        private var activeLayer: StoryLayer? = null
-        private var mode = 0 // 0=none, 1=move, 2=cornerResizeRotate, 3=twoFinger
-        private var lastX = 0f
-        private var lastY = 0f
-        private var startDist = 1f
-        private var startAngle = 0f
-        private var origScale = 1f
-        private var origRot = 0f
-        private var lastMidX = 0f
-        private var lastMidY = 0f
-
-        init {
-            setLayerType(LAYER_TYPE_SOFTWARE, null) // crisp drop shadows on every photo card
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 0 || h <= 0) return
-
-            // Background gradient
-            val theme = bgThemes[currentBgIndex]
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f, 0f, w, h,
-                    theme.startColor, theme.endColor,
-                    Shader.TileMode.CLAMP
-                )
-            }
-            val bgRect = RectF(0f, 0f, w, h)
-            canvas.drawRoundRect(bgRect, dpF(20f), dpF(20f), bgPaint)
-
-            if (layers.isEmpty()) {
-                val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (theme.lightText) Color.parseColor("#B8FFFFFF") else Color.parseColor("#AA0F172A")
-                    textSize = dpF(13.5f)
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                }
-                val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (theme.lightText) Color.parseColor("#78FFFFFF") else Color.parseColor("#770F172A")
-                    textSize = dpF(10.5f)
-                    textAlign = Paint.Align.CENTER
-                }
-                canvas.drawText("Tap + Add to place photos", w / 2f, h / 2f - dpF(6f), hintPaint)
-                canvas.drawText("Drag · Pinch · Twist freely", w / 2f, h / 2f + dpF(14f), subPaint)
-            }
-
-            layers.forEach { layer ->
-                val bmp = if (layer.isPhoto && layer.uri != null) previewCache[layer.uri.toString()] else null
-                drawLayerOnCanvas(canvas, layer, bmp, w, h, layer.id == selectedLayerId)
-            }
-
-            // Center Snap Guides
-            val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#E6FF4D2A")
-                strokeWidth = dpF(1.5f)
-            }
-            if (snapX) canvas.drawLine(w / 2f, 0f, w / 2f, h, guidePaint)
-            if (snapY) canvas.drawLine(0f, h / 2f, w, h / 2f, guidePaint)
-
-            // Drag-to-Delete Pill
-            if (dragging) {
-                val pillW = dpF(if (overTrash) 146f else 130f)
-                val pillH = dpF(32f)
-                val py = h - dpF(14f)
-                val pillRect = RectF(w / 2f - pillW / 2f, py - pillH, w / 2f + pillW / 2f, py)
-                val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (overTrash) Color.parseColor("#E11D48") else Color.parseColor("#B8000000")
-                }
-                canvas.drawRoundRect(pillRect, dpF(99f), dpF(99f), pillBg)
-                val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    textSize = dpF(11f)
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                }
-                val fm = tp.fontMetrics
-                canvas.drawText(
-                    if (overTrash) "Release to delete" else "Drop to delete",
-                    pillRect.centerX(),
-                    pillRect.centerY() - (fm.ascent + fm.descent) / 2f,
-                    tp
-                )
-            }
-
-            // Subtle outer rim
-            val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = dpF(1f)
-                color = Color.parseColor("#33FFFFFF")
-            }
-            canvas.drawRoundRect(bgRect, dpF(20f), dpF(20f), rim)
-        }
-
-        private fun hitTestLayer(px: Float, py: Float): StoryLayer? {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            for (i in layers.indices.reversed()) {
-                val l = layers[i]
-                val dx = px - l.cx * w
-                val dy = py - l.cy * h
-                val rad = -l.rotationDeg * PI / 180.0
-                val lx = (dx * cos(rad) - dy * sin(rad)).toFloat() / l.scale
-                val ly = (dx * sin(rad) + dy * cos(rad)).toFloat() / l.scale
-                if (l.isPhoto) {
-                    val lw = l.widthFrac * w
-                    val lh = lw / (if (l.shape == LayerShape.CIRCLE) 1f else l.aspect)
-                    if (abs(lx) <= lw / 2f + dpF(16f) && abs(ly) <= lh / 2f + dpF(20f)) {
-                        return l
-                    }
-                } else {
-                    if (abs(lx) <= w * 0.34f && abs(ly) <= dpF(28f)) {
-                        return l
-                    }
-                }
-            }
-            return null
-        }
-
-        private fun isOnCornerKnob(l: StoryLayer, px: Float, py: Float): Boolean {
-            if (!l.isPhoto) return false
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val lw = l.widthFrac * w
-            val lh = lw / (if (l.shape == LayerShape.CIRCLE) 1f else l.aspect)
-            val pad = if (l.shape == LayerShape.POLAROID) max(5f, lw * 0.055f) + dpF(4f) / l.scale else dpF(5f) / l.scale
-            val bot = if (l.shape == LayerShape.POLAROID) max(16f, lw * 0.19f) + dpF(4f) / l.scale else dpF(5f) / l.scale
-            val kxLocal = (lw / 2f + pad) * l.scale
-            val kyLocal = (lh / 2f + bot) * l.scale
-            val rad = l.rotationDeg * PI / 180.0
-            val kx = l.cx * w + (kxLocal * cos(rad) - kyLocal * sin(rad)).toFloat()
-            val ky = l.cy * h + (kxLocal * sin(rad) + kyLocal * cos(rad)).toFloat()
-            return hypot(px - kx, py - ky) <= dpF(28f)
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 0 || h <= 0) return false
-
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    val x = event.x
-                    val y = event.y
-                    val currentSel = selectedLayer()
-                    if (currentSel != null && isOnCornerKnob(currentSel, x, y)) {
-                        activeLayer = currentSel
-                        mode = 2
-                        val cxPx = currentSel.cx * w
-                        val cyPx = currentSel.cy * h
-                        startDist = max(14f, hypot(x - cxPx, y - cyPx))
-                        startAngle = atan2(y - cyPx, x - cxPx)
-                        origScale = currentSel.scale
-                        origRot = currentSel.rotationDeg
-                        invalidate()
-                        return true
-                    }
-                    val hit = hitTestLayer(x, y)
-                    if (hit != null) {
-                        selectedLayerId = hit.id
-                        activeLayer = hit
-                        layers.remove(hit)
-                        layers.add(hit)
-                        mode = 1
-                        dragging = true
-                        lastX = x
-                        lastY = y
-                        updateLayerToolbar()
-                    } else if (layers.isEmpty()) {
-                        onPickImages()
-                    } else {
-                        selectedLayerId = null
-                        activeLayer = null
-                        mode = 0
-                        updateLayerToolbar()
-                    }
-                    invalidate()
-                    return true
-                }
-
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    val target = activeLayer ?: selectedLayer()
-                    if (target != null && event.pointerCount >= 2) {
-                        activeLayer = target
-                        mode = 3
-                        dragging = false
-                        val dx = event.getX(1) - event.getX(0)
-                        val dy = event.getY(1) - event.getY(0)
-                        startDist = max(14f, hypot(dx, dy))
-                        startAngle = atan2(dy, dx)
-                        origScale = target.scale
-                        origRot = target.rotationDeg
-                        lastMidX = (event.getX(0) + event.getX(1)) / 2f
-                        lastMidY = (event.getY(0) + event.getY(1)) / 2f
-                    }
-                    return true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    val target = activeLayer ?: return true
-                    when (mode) {
-                        1 -> {
-                            target.cx += (event.x - lastX) / w
-                            target.cy += (event.y - lastY) / h
-                            lastX = event.x
-                            lastY = event.y
-                            snapX = abs(target.cx - 0.5f) < 0.03f
-                            snapY = abs(target.cy - 0.5f) < 0.025f
-                            if (snapX) target.cx = 0.5f
-                            if (snapY) target.cy = 0.5f
-                            overTrash = event.y > h - dpF(42f)
-                            invalidate()
-                        }
-                        2 -> {
-                            val cxPx = target.cx * w
-                            val cyPx = target.cy * h
-                            val dist = max(14f, hypot(event.x - cxPx, event.y - cyPx))
-                            val angle = atan2(event.y - cyPx, event.x - cxPx)
-                            target.scale = (origScale * (dist / startDist)).coerceIn(0.22f, 5.5f)
-                            var deg = origRot + ((angle - startAngle) * 180f / PI.toFloat())
-                            for (snap in floatArrayOf(-180f, -90f, 0f, 90f, 180f)) {
-                                if (abs(deg - snap) < 4f) deg = snap
-                            }
-                            target.rotationDeg = deg
-                            invalidate()
-                        }
-                        3 -> if (event.pointerCount >= 2) {
-                            val dx = event.getX(1) - event.getX(0)
-                            val dy = event.getY(1) - event.getY(0)
-                            val dist = max(14f, hypot(dx, dy))
-                            val angle = atan2(dy, dx)
-                            val midX = (event.getX(0) + event.getX(1)) / 2f
-                            val midY = (event.getY(0) + event.getY(1)) / 2f
-                            target.scale = (origScale * (dist / startDist)).coerceIn(0.22f, 5.5f)
-                            var deg = origRot + ((angle - startAngle) * 180f / PI.toFloat())
-                            for (snap in floatArrayOf(-180f, -90f, 0f, 90f, 180f)) {
-                                if (abs(deg - snap) < 4f) deg = snap
-                            }
-                            target.rotationDeg = deg
-                            target.cx += (midX - lastMidX) / w
-                            target.cy += (midY - lastMidY) / h
-                            lastMidX = midX
-                            lastMidY = midY
-                            invalidate()
-                        }
-                    }
-                    return true
-                }
-
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (mode == 1 && overTrash && activeLayer != null) {
-                        layers.remove(activeLayer)
-                        selectedLayerId = null
-                        updateLayerToolbar()
-                        Toast.makeText(activity, "Removed from story", Toast.LENGTH_SHORT).show()
-                    }
-                    dragging = false
-                    overTrash = false
-                    snapX = false
-                    snapY = false
-                    mode = 0
-                    invalidate()
-                    return true
-                }
-            }
-            return super.onTouchEvent(event)
-        }
-    }
-
     private fun exportFullHdStory() {
         if (isExporting) return
         if (layers.isEmpty()) {
-            Toast.makeText(activity, "Add at least one photo first!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, "Drag photos or videos onto the story first!", Toast.LENGTH_SHORT).show()
             return
         }
         isExporting = true
@@ -1290,23 +1996,12 @@ class InstaStoryController(
         btnDownload.isEnabled = false
 
         val theme = bgThemes[currentBgIndex]
-        val snapshot = layers.map {
-            StoryLayer(
-                id = it.id,
-                isPhoto = it.isPhoto,
-                uri = it.uri,
-                aspect = it.aspect,
-                text = it.text,
-                textStyle = it.textStyle,
-                cx = it.cx,
-                cy = it.cy,
-                widthFrac = it.widthFrac,
-                scale = it.scale,
-                rotationDeg = it.rotationDeg,
-                flipX = it.flipX,
-                shape = it.shape
-            )
+        // Capture current TextureView frames on UI thread before entering background export
+        val videoFrames = mutableMapOf<String, Bitmap?>()
+        layers.filter { it.kind == LayerKind.VIDEO }.forEach { l ->
+            videoFrames[l.id] = try { l.textureView?.bitmap } catch (_: Exception) { null }
         }
+        val snapshot = layers.map { it.snapshot() }
 
         Thread {
             try {
@@ -1324,14 +2019,14 @@ class InstaStoryController(
                 }
                 canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
 
-                snapshot.forEach { layer ->
-                    if (layer.isPhoto && layer.uri != null) {
-                        val hiRes = decodeSampledBitmap(layer.uri, 2048)
-                        drawLayerOnCanvas(canvas, layer, hiRes, outW.toFloat(), outH.toFloat(), false)
-                        hiRes?.recycle()
-                    } else if (!layer.isPhoto) {
-                        drawLayerOnCanvas(canvas, layer, null, outW.toFloat(), outH.toFloat(), false)
+                snapshot.forEach { snap ->
+                    val bmp = when (snap.kind) {
+                        LayerKind.PHOTO -> snap.uri?.let { decodeSampledBitmap(it, 2048) }
+                        LayerKind.VIDEO -> videoFrames[snap.id] ?: snap.uri?.let { readVideoInfo(it).thumb }
+                        else -> null
                     }
+                    drawSnapshotOnCanvas(canvas, snap, bmp, outW.toFloat(), outH.toFloat())
+                    if (snap.kind == LayerKind.PHOTO) bmp?.recycle()
                 }
 
                 val savedName = saveBitmapToGallery(outBmp)
@@ -1339,19 +2034,103 @@ class InstaStoryController(
 
                 activity.runOnUiThread {
                     isExporting = false
-                    btnDownload.text = "Save HD"
+                    btnDownload.text = "Save"
                     btnDownload.isEnabled = true
                     Toast.makeText(activity, "Saved 1080×1920 HD: $savedName", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 activity.runOnUiThread {
                     isExporting = false
-                    btnDownload.text = "Save HD"
+                    btnDownload.text = "Save"
                     btnDownload.isEnabled = true
                     Toast.makeText(activity, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
+    }
+
+    private fun drawSnapshotOnCanvas(canvas: Canvas, s: LayerSnapshot, bmp: Bitmap?, w: Float, h: Float) {
+        canvas.save()
+        canvas.translate(s.cx * w, s.cy * h)
+        canvas.rotate(s.rotationDeg)
+        canvas.scale(if (s.flipX) -s.scale else s.scale, s.scale)
+
+        if ((s.kind == LayerKind.PHOTO || s.kind == LayerKind.VIDEO) && bmp != null && !bmp.isRecycled) {
+            val aspect = if (s.shape == LayerShape.CIRCLE) 1f else (bmp.width.toFloat() / max(1, bmp.height))
+            val lw = s.widthFrac * w
+            val lh = lw / aspect
+            val rect = RectF(-lw / 2f, -lh / 2f, lw / 2f, lh / 2f)
+
+            when (s.shape) {
+                LayerShape.POLAROID -> {
+                    val pad = lw * 0.055f
+                    val bot = lw * 0.19f
+                    val card = RectF(rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + bot)
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.WHITE
+                        setShadowLayer(32f, 0f, 12f, Color.parseColor("#66000000"))
+                    }
+                    canvas.drawRoundRect(card, 18f, 18f, p)
+                    canvas.save()
+                    val path = Path().apply { addRoundRect(rect, 8f, 8f, Path.Direction.CW) }
+                    canvas.clipPath(path)
+                    canvas.drawBitmap(bmp, null, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    canvas.restore()
+                }
+                LayerShape.CIRCLE -> {
+                    val r = lw / 2f
+                    val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.parseColor("#F5FFFFFF")
+                        setShadowLayer(28f, 0f, 10f, Color.parseColor("#55000000"))
+                    }
+                    canvas.drawCircle(0f, 0f, r + 9f, ring)
+                    canvas.save()
+                    val path = Path().apply { addCircle(0f, 0f, r, Path.Direction.CW) }
+                    canvas.clipPath(path)
+                    val cover = max(lw / bmp.width, lw / bmp.height)
+                    val dw = bmp.width * cover
+                    val dh = bmp.height * cover
+                    canvas.drawBitmap(bmp, null, RectF(-dw / 2f, -dh / 2f, dw / 2f, dh / 2f), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    canvas.restore()
+                }
+                else -> {
+                    val rad = if (s.shape == LayerShape.ROUNDED) min(lw, lh) * 0.11f else 10f
+                    canvas.save()
+                    val path = Path().apply { addRoundRect(rect, rad, rad, Path.Direction.CW) }
+                    canvas.clipPath(path)
+                    canvas.drawBitmap(bmp, null, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    canvas.restore()
+                }
+            }
+        } else if (s.text.isNotBlank()) {
+            val isMusic = s.kind == LayerKind.MUSIC_STICKER
+            val display = if (isMusic) "♫  ${s.text}" else s.text
+            val fontSize = w * (if (isMusic) 0.044f else 0.056f)
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = fontSize
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+                color = if (!isMusic && s.textStyle == TextStyleMode.PILL_LIGHT) Color.parseColor("#09090B") else Color.WHITE
+            }
+            val tw = tp.measureText(display)
+            val px = if (isMusic) 40f else 38f
+            val py = if (isMusic) 22f else 20f
+            val pill = RectF(-tw / 2f - px, -fontSize / 2f - py, tw / 2f + px, fontSize / 2f + py)
+            if (isMusic || s.textStyle != TextStyleMode.CLEAN) {
+                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = when {
+                        isMusic -> Color.parseColor("#D90A0C12")
+                        s.textStyle == TextStyleMode.PILL_LIGHT -> Color.parseColor("#EBFFFFFF")
+                        s.textStyle == TextStyleMode.VERMILION -> Color.parseColor("#FF4D2A")
+                        else -> Color.parseColor("#CC0A0C12")
+                    }
+                }
+                canvas.drawRoundRect(pill, if (isMusic) 999f else 28f, if (isMusic) 999f else 28f, bg)
+            }
+            val fm = tp.fontMetrics
+            canvas.drawText(display, 0f, -(fm.ascent + fm.descent) / 2f, tp)
+        }
+        canvas.restore()
     }
 
     private fun saveBitmapToGallery(bitmap: Bitmap): String {
@@ -1379,8 +2158,7 @@ class InstaStoryController(
                 "RyftInstaStory"
             )
             if (!dir.exists()) dir.mkdirs()
-            val file = File(dir, fileName)
-            FileOutputStream(file).use { out ->
+            FileOutputStream(File(dir, fileName)).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
             }
         }

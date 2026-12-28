@@ -102,10 +102,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
     private lateinit var instaStoryController: InstaStoryController
-    private val storyImagesPickerLauncher =
-        registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+    private val storyMediaPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty() && ::instaStoryController.isInitialized) {
-                instaStoryController.onImagesPicked(uris)
+                instaStoryController.onMediaPicked(uris)
+            }
+        }
+    private val storyAudioPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null && ::instaStoryController.isInitialized) {
+                instaStoryController.onAudioPicked(uri)
             }
         }
     private lateinit var pageProgress: ProgressBar
@@ -428,8 +434,11 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             store = store,
             overlayRoot = findViewById(R.id.instaStoryOverlay),
-            onPickImages = {
-                storyImagesPickerLauncher.launch("image/*")
+            onPickMedia = {
+                storyMediaPickerLauncher.launch(arrayOf("image/*", "video/*"))
+            },
+            onPickAudio = {
+                storyAudioPickerLauncher.launch("audio/*")
             },
             onVisibilityChanged = {
                 val idx = tabManager.findBuiltInAppTabIndex(BrowserStore.APP_URI_INSTA_STORY)
