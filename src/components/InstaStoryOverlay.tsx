@@ -183,7 +183,7 @@ export function InstaStoryOverlay({ accentColor, onClose }: InstaStoryOverlayPro
   const [musicDuration, setMusicDuration] = useState(0);
   const [musicStart, setMusicStart] = useState(0);
   const [musicLength, setMusicLength] = useState(30); // 0 = Full song
-  const [showMusicSticker, setShowMusicSticker] = useState(true);
+  const [showMusicSticker, setShowMusicSticker] = useState(false); // hidden by default while song plays
 
   // GPU gesture states
   const [snapX, setSnapX] = useState(false);
@@ -299,12 +299,12 @@ export function InstaStoryOverlay({ accentColor, onClose }: InstaStoryOverlayPro
     if (hasMusic) {
       const maxAvail = Math.max(1, musicDuration - musicStart);
       if (musicLength > 0) return Math.min(musicLength, maxAvail > 0 ? maxAvail : musicLength);
-      return Math.min(90, Math.max(5, maxAvail));
+      return Math.min(300, Math.max(5, maxAvail));
     }
     if (hasVideo) {
       const owner = videoLayers.find((v) => v.id === activeAudioVideoId) || videoLayers[0];
       const vDur = owner.duration || 30;
-      const vLen = owner.trimLength && owner.trimLength > 0 ? owner.trimLength : 30;
+      const vLen = owner.trimLength && owner.trimLength > 0 ? owner.trimLength : Math.min(300, vDur);
       const maxAvail = Math.max(1, vDur - (owner.trimStart || 0));
       return Math.min(vLen, maxAvail);
     }
@@ -888,7 +888,7 @@ export function InstaStoryOverlay({ accentColor, onClose }: InstaStoryOverlayPro
       : '';
     const recorder = new MediaRecorder(stream, {
       ...(mime ? { mimeType: mime } : {}),
-      videoBitsPerSecond: 5_000_000,
+      videoBitsPerSecond: 10_000_000,
     });
     recorderRef.current = recorder;
     const chunks: BlobPart[] = [];

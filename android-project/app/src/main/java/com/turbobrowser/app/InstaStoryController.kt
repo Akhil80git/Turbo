@@ -224,7 +224,7 @@ class InstaStoryController(
     private var musicDurationMs: Int = 0
     private var musicStartMs: Int = 0
     private var musicLengthMs: Int = 30_000 // default 30s (0 = full)
-    private var showMusicSticker: Boolean = true
+    private var showMusicSticker: Boolean = false // hidden by default: music plays cleanly without blocking canvas
 
     private val pickedAssets = mutableListOf<MediaAsset>()
     private val thumbCache = mutableMapOf<String, Bitmap>()
@@ -295,13 +295,13 @@ class InstaStoryController(
         if (hasMusic()) {
             val total = max(1000, musicDurationMs).toLong()
             val avail = max(1000L, total - musicStartMs.toLong())
-            return if (musicLengthMs > 0) min(musicLengthMs.toLong(), avail) else min(90_000L, avail)
+            return if (musicLengthMs > 0) min(musicLengthMs.toLong(), avail) else min(300_000L, avail)
         }
         val vids = layers.filter { it.kind == LayerKind.VIDEO }
         if (vids.isNotEmpty()) {
             val owner = vids.find { it.id == activeAudioVideoId } ?: vids.first()
             val avail = max(1000L, max(1000L, owner.durationMs) - owner.trimStartMs)
-            val len = if (owner.trimLengthMs > 0L) owner.trimLengthMs else min(90_000L, avail)
+            val len = if (owner.trimLengthMs > 0L) owner.trimLengthMs else min(300_000L, avail)
             return min(len, avail)
         }
         return 0L
@@ -1711,7 +1711,7 @@ class InstaStoryController(
                         }
                         renderDrawer()
                     })
-                    row.addView(makeDrawerBtn(if (showMusicSticker) "Sticker ON" else "OFF") {
+                    row.addView(makeDrawerBtn(if (showMusicSticker) "Sticker ON" else "Hidden") {
                         showMusicSticker = !showMusicSticker
                         ensureMusicStickerState()
                         renderDrawer()
@@ -2093,8 +2093,8 @@ class InstaStoryController(
             return
         }
 
-        // Video Export (MP4 via built-in MediaCodec + MediaMuxer)
-        val exportDurMs = computeExportDurationMs().coerceIn(1000L, 90_000L)
+        // Video Export (MP4 via built-in MediaCodec + MediaMuxer) — respects exact user duration up to 5 min
+        val exportDurMs = computeExportDurationMs().coerceIn(1000L, 300_000L)
         val audioUri = if (hasMusic()) musicUri else snapshot.firstOrNull { it.kind == LayerKind.VIDEO && it.id == activeAudioVideoId }?.uri
         val audioStartMs = if (hasMusic()) musicStartMs.toLong() else (snapshot.firstOrNull { it.kind == LayerKind.VIDEO && it.id == activeAudioVideoId }?.trimStartMs ?: 0L)
         btnDownload.text = "0%"
@@ -2311,23 +2311,57 @@ class InstaStoryController(
     ): Boolean {
         val outW = 1080
         val outH = 1920
-        val fps = 30 // True smooth 30fps Full HD matching original playback
-        val totalFrames = max(1, ((durationMs / 1000.0) * fps).toInt())
 
         // Pre-decode static photo layers once at crisp Full HD resolution
         val photoCache = mutableMapOf<String, Bitmap>()
         snapshot.filter { it.kind == LayerKind.PHOTO && it.uri != null }.forEach { s ->
             decodeSampledBitmap(s.uri!!, 1920)?.let { photoCache[s.id] = it }
         }
-        // Open retrievers for video layers once
+        // Open retrievers for video layers and detect real source bitrate & FPS (never crush quality!)
         val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        var maxSourceBitrate = 0
+        var maxSourceFps = 0
         snapshot.filter { it.kind == LayerKind.VIDEO && it.uri != null }.forEach { s ->
             val videoUri = s.uri ?: return@forEach
             try {
-                retrievers[s.id] = MediaMetadataRetriever().apply { setDataSource(activity, videoUri) }
+                val ret = MediaMetadataRetriever().apply { setDataSource(activity, videoUri) }
+                retrievers[s.id] = ret
+                ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull()?.let { br ->
+                    if (br > maxSourceBitrate) maxSourceBitrate = br
+                }
+                ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()?.let { fr ->
+                    val r = fr.toInt()
+                    if (r > maxSourceFps) maxSourceFps = r
+                }
             } catch (_: Exception) {
             }
+            if (maxSourceFps < 30) {
+                try {
+                    val fex = MediaExtractor().apply { setDataSource(activity, videoUri, null) }
+                    for (i in 0 until fex.trackCount) {
+                        val fmt = fex.getTrackFormat(i)
+                        val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                        if (mime.startsWith("video/") && fmt.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                            val fr = fmt.getInteger(MediaFormat.KEY_FRAME_RATE)
+                            if (fr > maxSourceFps) maxSourceFps = fr
+                            break
+                        }
+                    }
+                    fex.release()
+                } catch (_: Exception) {
+                }
+            }
         }
+
+        val hasAnyVideo = snapshot.any { it.kind == LayerKind.VIDEO }
+        val fps = if (hasAnyVideo && maxSourceFps > 0) maxSourceFps.coerceIn(30, 60) else 30
+        val targetBitrate = if (hasAnyVideo) {
+            // Preserve original video richness (e.g. 30-50 MB clips stay high-bitrate, zero compression stutter!)
+            max(10_000_000, maxSourceBitrate).coerceAtMost(24_000_000)
+        } else {
+            6_000_000
+        }
+        val totalFrames = max(1, ((durationMs / 1000.0) * fps).toInt())
 
         // Audio extractor: direct copy for AAC/M4A, or transcode MP3/WAV/OGG/FLAC -> AAC temp file
         var audioExtractor: MediaExtractor? = null
@@ -2386,7 +2420,8 @@ class InstaStoryController(
 
         val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
+            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
@@ -2442,12 +2477,12 @@ class InstaStoryController(
                 }
             }
 
-            // Decode EVERY single frame smoothly using OPTION_CLOSEST (no keyframe stutter or skipped frames!)
+            // Decode EVERY single frame smoothly using OPTION_CLOSEST at crisp full source-matched resolution
             val videoLayersSnap = snapshot.filter { it.kind == LayerKind.VIDEO }
             val videoReqDim = videoLayersSnap.associate { s ->
-                val targetW = (s.widthFrac * outW * s.scale).toInt().coerceIn(480, 1080)
-                val targetH = (targetW / max(0.35f, s.aspect)).toInt().coerceIn(480, 1920)
-                s.id to max(targetW, targetH).coerceIn(480, 1080)
+                val targetW = (s.widthFrac * outW * s.scale).toInt().coerceIn(720, 1920)
+                val targetH = (targetW / max(0.35f, s.aspect)).toInt().coerceIn(720, 1920)
+                s.id to max(targetW, targetH).coerceIn(720, 1920)
             }
             val cachedVidFrames = mutableMapOf<String, Bitmap?>()
             try {
