@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Code2, Globe, LayoutGrid } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Code2, Globe, LayoutGrid } from 'lucide-react';
 import type {
   AccountGroup,
   BookmarkItem,
@@ -28,8 +28,11 @@ import { QuickSitesManager } from './components/QuickSitesManager';
 import { ApkStudioPanel } from './components/ApkStudioPanel';
 import { GithubGuidePanel } from './components/GithubGuidePanel';
 
+const HERO_SHOWCASE_IMG = '/src/assets/images/ryft_hero_banner_1798455941305.jpg';
+const SPEED_LAYERS_IMG = '/src/assets/images/ryft_engine_visual_1798455942206.jpg';
+
 const STORAGE_KEYS = {
-  config: 'turbobrowser.config.v1',
+  config: 'ryft.config.v2',
   groups: 'turbobrowser.groups.v3',
   sites: 'turbobrowser.sites.v3',
   bookmarks: 'turbobrowser.bookmarks.v1',
@@ -140,6 +143,8 @@ export default function App() {
   const [activeView, setActiveView] = useState<StudioView>('browser');
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [engineImgFailed, setEngineImgFailed] = useState(false);
   const [appLock, setAppLock] = useState<StoredAppLock>(() =>
     readStorage<StoredAppLock>(STORAGE_KEYS.appLock, { enabled: false, salt: '', hash: '' })
   );
@@ -670,113 +675,196 @@ export default function App() {
         isExporting={isExporting}
       />
     ) : (
-      /* Default "Browser" view: Overview + Quick Actions right beside the live phone */
-      <div className="space-y-8">
-        <div>
-          <h1 className="font-display text-[clamp(2rem,3.4vw,3rem)] font-bold leading-[1.12] tracking-tight text-slate-900 dark:text-white [text-wrap:balance]">
-            आपका अपना मोबाइल ब्राउज़र, असली Android APK में
-          </h1>
-          <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
-            बाईं तरफ़ के लाइव प्रीव्यू में टैब खोलकर, बुकमार्क सेव करके और URL जोड़कर टेस्ट करें। असली मोबाइल APK में हर वेबसाइट बिना iframe सीधे Android{' '}
-            <code className="font-mono text-xs text-slate-900 dark:text-slate-200">WebView</code>{' '}
-            में खुलती है और नए टैब कभी Chrome में नहीं जाते।
-          </p>
-        </div>
+      /* Default "Browser" view: Flagship Ryft Studio Showcase beside the live phone */
+      <div className="tb-animate-in space-y-10">
+        {/* Flagship Hardware Launch Hero */}
+        <section className="relative overflow-hidden rounded-[28px] border border-zinc-200/80 bg-[#050507] shadow-[0_24px_70px_-24px_rgba(0,0,0,0.45)] dark:border-white/[0.09]">
+          <div className="relative min-h-[340px] w-full sm:min-h-[380px] flex flex-col justify-end">
+            {!heroImgFailed ? (
+              <img
+                src={HERO_SHOWCASE_IMG}
+                alt={`${config.appName || 'Ryft'} titanium flagship smartphone render`}
+                referrerPolicy="no-referrer"
+                onError={() => setHeroImgFailed(true)}
+                className="absolute inset-0 h-full w-full object-cover object-center"
+              />
+            ) : (
+              <div className="absolute inset-0 bg-gradient-to-br from-[#050507] via-[#101218] to-[#FF4D2A]/25" />
+            )}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/72 to-transparent"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-r from-[#050507]/85 via-[#050507]/35 to-transparent"
+            />
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131A26]">
-            <div className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+            <div className="relative z-10 p-6 sm:p-9 lg:p-10">
+              <p className="text-xs font-medium tracking-wide text-zinc-300">
+                {config.packageId} · Native Android WebView · Zero iframe
+              </p>
+              <h1 className="mt-2.5 max-w-2xl font-display text-[clamp(2.15rem,4vw,3.35rem)] font-extrabold leading-[1.03] tracking-[-0.04em] text-white [text-wrap:balance]">
+                {config.appName.trim() || 'Ryft'} — तेज़, कूल, आपका अपना ब्राउज़र
+              </h1>
+              <p className="mt-3 max-w-xl text-[14.5px] leading-relaxed text-zinc-300/90">
+                बाईं तरफ़ के लाइव फ़ोन प्रीव्यू में टैब, वॉलपेपर, अकाउंट स्पेस और प्राइवेसी लॉक तुरंत टेस्ट करें। असली APK में हर वेबसाइट बिना iframe सीधे नेटिव{' '}
+                <code className="font-mono text-xs text-white">WebView</code> में खुलती है।
+              </p>
+
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleDownloadZip}
+                  disabled={isExporting}
+                  style={{ backgroundColor: config.accentColor }}
+                  className="inline-flex h-11 items-center gap-2 rounded-full px-6 text-xs font-semibold tracking-tight text-white shadow-[0_12px_32px_-10px_rgba(255,77,42,0.8)] transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-60 whitespace-nowrap"
+                >
+                  <span>{isExporting ? 'Preparing ZIP...' : 'Download Android APK ZIP'}</span>
+                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('studio')}
+                  className="inline-flex h-11 items-center gap-2 rounded-full border border-white/20 bg-white/[0.08] px-5 text-xs font-medium text-white backdrop-blur-md transition-all duration-150 hover:border-white/35 hover:bg-white/[0.14] active:scale-[0.97] whitespace-nowrap"
+                >
+                  <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Inspect Kotlin Source</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Unboxed Architectural Metric Strip */}
+        <section
+          aria-label="Workspace snapshot"
+          className="grid grid-cols-3 divide-x divide-zinc-200 border-y border-zinc-200 py-6 dark:divide-white/[0.08] dark:border-white/[0.08]"
+        >
+          <div className="pr-4 sm:pr-6">
+            <div className="font-display text-[clamp(1.75rem,3vw,2.5rem)] font-extrabold leading-none tracking-[-0.04em] text-zinc-950 dark:text-white tabular-nums">
               {quickSites.length}
             </div>
-            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Speed Dial sites bundled in APK
+            <div className="mt-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              Bundled speed dial sites
             </div>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131A26]">
-            <div className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+          <div className="px-4 sm:px-6">
+            <div className="font-display text-[clamp(1.75rem,3vw,2.5rem)] font-extrabold leading-none tracking-[-0.04em] text-zinc-950 dark:text-white tabular-nums">
               {tabs.length}
             </div>
-            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Active tabs in live preview
+            <div className="mt-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              Active preview tabs
             </div>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131A26]">
-            <div className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-              20
+          <div className="pl-4 sm:pl-6">
+            <div className="font-display text-[clamp(1.75rem,3vw,2.5rem)] font-extrabold leading-none tracking-[-0.04em] text-zinc-950 dark:text-white tabular-nums">
+              70+
             </div>
-            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Android Kotlin & CI files ready
+            <div className="mt-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              Ad &amp; tracker domains blocked
             </div>
           </div>
-        </div>
+        </section>
 
-        <div className="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#131A26]">
-          <div className="px-5 py-4">
-            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              What is included in your Android APK
-            </h2>
-          </div>
-          {[
-            {
-              title: 'Zero iframe WebView Engine',
-              desc: 'हर टैब के लिए असली android.webkit.WebView — YouTube, Instagram, Google और सभी लॉगिन वेबसाइटें सीधे खुलती हैं।',
-            },
-            {
-              title: 'Internal New-Tab Control & Pop-up Blocker',
-              desc: 'यूज़र द्वारा क्लिक किए लिंक TurboBrowser के अंदर नए टैब में खुलते हैं, और अपने आप खुलने वाले पॉप-अप विज्ञापन ब्लॉक रहते हैं।',
-            },
-            {
-              title: 'Advanced Ad & Tracker Shield (70+ Networks)',
-              desc: 'बड़ी ब्लॉकलिस्ट, URL फ़िल्टर, CSS कॉस्मेटिक विज्ञापन हाइडिंग और ब्लॉक किए गए रिक्वेस्ट की लाइव गिनती।',
-            },
-            {
-              title: 'Background Audio Playback Service',
-              desc: 'Foreground mediaPlayback सेवा + WakeLock + Stop नोटिफिकेशन — स्क्रीन बंद या ऐप बदलने पर भी ऑडियो चालू रखने के लिए।',
-            },
-          ].map((item) => (
-            <div key={item.title} className="px-5 py-3.5">
-              <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                {item.title}
-              </div>
-              <p className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                {item.desc}
+        {/* 2-Column Engine Architecture Showcase */}
+        <section className="grid grid-cols-1 items-stretch gap-8 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
+          <div className="relative overflow-hidden rounded-[24px] border border-zinc-200/80 bg-[#050507] min-h-[240px] dark:border-white/[0.08]">
+            {!engineImgFailed ? (
+              <img
+                src={SPEED_LAYERS_IMG}
+                alt="Parallel smoked obsidian glass layers representing Ryft multi-tab WebView engine"
+                referrerPolicy="no-referrer"
+                onError={() => setEngineImgFailed(true)}
+                className="h-full w-full object-cover object-center"
+              />
+            ) : (
+              <div className="h-full w-full bg-gradient-to-br from-[#050507] via-[#12141B] to-[#FF4D2A]/20" />
+            )}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-t from-[#050507]/90 via-[#050507]/20 to-transparent"
+            />
+            <div className="absolute bottom-0 left-0 right-0 p-5">
+              <p className="text-[11px] font-medium text-zinc-300">
+                Parallel Multi-WebView Architecture
+              </p>
+              <p className="mt-1 font-display text-lg font-bold tracking-tight text-white">
+                Isolated tabs, zero Chrome hand-off
               </p>
             </div>
-          ))}
-        </div>
+          </div>
 
-        <div className="flex flex-wrap gap-3">
+          <div className="flex flex-col justify-between divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-white/[0.08] dark:border-white/[0.08]">
+            {[
+              {
+                index: '01',
+                title: 'Zero-iframe Native WebView',
+                desc: 'हर टैब का अपना असली android.webkit.WebView — YouTube, Instagram और Google लॉगिन सीधे ऐप में।',
+              },
+              {
+                index: '02',
+                title: 'In-App New Tabs & Pop-up Shield',
+                desc: 'क्लिक किए लिंक हमेशा नए टैब में खुलते हैं और ऑटो पॉप-अप विज्ञापन तुरंत ब्लॉक होते हैं।',
+              },
+              {
+                index: '03',
+                title: 'Built-in Ad & Tracker Blocker',
+                desc: '70+ एड नेटवर्क फ़िल्टर, CSS कॉस्मेटिक विज्ञापन हाइडिंग और लाइव ब्लॉक काउंट।',
+              },
+              {
+                index: '04',
+                title: 'Background Audio Playback',
+                desc: 'स्क्रीन बंद होने या ऐप बदलने पर भी मीडिया सेवा और WakeLock से ऑडियो चालू रहता है।',
+              },
+            ].map((item) => (
+              <div
+                key={item.index}
+                className="flex items-start gap-4 py-4 transition-colors duration-150"
+              >
+                <span
+                  className="font-mono text-xs font-semibold tabular-nums pt-0.5 shrink-0"
+                  style={{ color: config.accentColor }}
+                >
+                  {item.index}
+                </span>
+                <div className="min-w-0">
+                  <h2 className="font-display text-[15.5px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white">
+                    {item.title}
+                  </h2>
+                  <p className="mt-0.5 text-[12.5px] leading-relaxed text-zinc-600 dark:text-zinc-400">
+                    {item.desc}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Secondary Workspace Navigation Strip */}
+        <section className="flex flex-wrap items-center gap-3 pt-1">
           <button
             type="button"
             onClick={() => setActiveView('sites')}
-            className="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#131A26] dark:text-slate-100 dark:hover:bg-[#1B2434]"
+            className="inline-flex h-11 items-center gap-2 rounded-full border border-zinc-300 bg-white px-5 text-xs font-semibold text-zinc-900 transition-all duration-150 hover:border-zinc-400 active:scale-[0.97] dark:border-white/[0.12] dark:bg-[#0C0D12] dark:text-zinc-100 dark:hover:border-white/[0.26] whitespace-nowrap"
           >
-            <LayoutGrid className="h-4 w-4 text-slate-500" />
+            <LayoutGrid className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
             <span>Manage Quick Sites</span>
           </button>
           <button
             type="button"
-            onClick={() => setActiveView('studio')}
-            className="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#131A26] dark:text-slate-100 dark:hover:bg-[#1B2434]"
-          >
-            <Code2 className="h-4 w-4 text-slate-500" />
-            <span>Inspect Kotlin Code</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setActiveView('guide')}
-            style={{ backgroundColor: config.accentColor }}
-            className="inline-flex h-11 items-center gap-2 rounded-xl px-5 text-sm font-semibold text-white transition-transform hover:opacity-95 active:scale-[0.98]"
+            className="inline-flex h-11 items-center gap-2 rounded-full border border-zinc-300 bg-white px-5 text-xs font-semibold text-zinc-900 transition-all duration-150 hover:border-zinc-400 active:scale-[0.97] dark:border-white/[0.12] dark:bg-[#0C0D12] dark:text-zinc-100 dark:hover:border-white/[0.26] whitespace-nowrap"
           >
-            <BookOpen className="h-4 w-4" />
-            <span>How to build APK on GitHub</span>
+            <BookOpen className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
+            <span>GitHub Cloud Build Guide</span>
           </button>
-        </div>
+        </section>
       </div>
     );
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B0F17] dark:text-[#F1F5F9]">
+    <div className="tb-studio-canvas min-h-screen bg-[#F5F5F7] text-[#09090B] dark:bg-[#050507] dark:text-[#FAFAFA]">
       <Header
         appName={config.appName}
         activeView={activeView}
@@ -787,8 +875,8 @@ export default function App() {
       />
 
       {/* Responsive Desktop 2-Column Workspace / Mobile Single Column */}
-      <main className="mx-auto max-w-[1440px] px-4 pb-24 pt-6 sm:px-6 md:pb-12 lg:px-8 lg:pt-8">
-        <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[410px_minmax(0,1fr)] xl:gap-12">
+      <main className="mx-auto max-w-[1440px] px-4 pb-24 pt-6 sm:px-6 md:pb-14 lg:px-8 lg:pt-9">
+        <div className="grid grid-cols-1 items-start gap-9 lg:grid-cols-[410px_minmax(0,1fr)] xl:gap-12">
           {/* Interactive Mobile Browser Preview */}
           <div className={`${activeView !== 'browser' ? 'hidden lg:block' : 'block'} lg:sticky lg:top-24`}>
             <MobileBrowserFrame
@@ -888,7 +976,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (only on small screens, compact height <=15% viewport cap) */}
       <nav
         aria-label="Mobile workspace navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 grid h-14 grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden pb-safe dark:border-slate-800 dark:bg-[#0B0F17]/95"
+        className="fixed bottom-0 left-0 right-0 z-40 grid h-14 grid-cols-4 border-t border-zinc-200 bg-white/90 backdrop-blur-xl md:hidden pb-safe dark:border-white/[0.08] dark:bg-[#050507]/90"
       >
         {[
           { id: 'browser' as StudioView, label: 'Browser', icon: Globe },
@@ -904,7 +992,7 @@ export default function App() {
               type="button"
               onClick={() => setActiveView(item.id)}
               className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
-                active ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-slate-400'
+                active ? 'text-zinc-950 dark:text-white' : 'text-zinc-500 dark:text-zinc-400'
               }`}
               style={active ? { color: config.accentColor } : undefined}
             >
@@ -920,7 +1008,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl md:bottom-6 dark:border-slate-700 dark:bg-[#1B2434]"
+          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/10 bg-[#0C0D12] px-5 py-2.5 text-xs font-medium text-white shadow-2xl md:bottom-6"
         >
           {toast}
         </div>

@@ -76,11 +76,11 @@ export function generateAndroidProjectFiles(
   sites: QuickSite[],
   groups: AccountGroup[] = DEFAULT_ACCOUNT_GROUPS
 ): GeneratedFile[] {
-  const appName = config.appName.trim() || 'TurboBrowser';
-  const safeSlug = appName.replace(/[^a-zA-Z0-9_-]/g, '') || 'TurboBrowser';
+  const appName = config.appName.trim() || 'Ryft';
+  const safeSlug = appName.replace(/[^a-zA-Z0-9_-]/g, '') || 'Ryft';
   const pkg = sanitizePackageId(config.packageId);
   const pkgPath = pkg.replace(/\./g, '/');
-  const accent = /^#[0-9A-Fa-f]{6}$/.test(config.accentColor) ? config.accentColor : '#3B82F6';
+  const accent = /^#[0-9A-Fa-f]{6}$/.test(config.accentColor) ? config.accentColor : '#FF4D2A';
   const searchEngineBase = SEARCH_ENGINES[config.searchEngine].baseUrl;
 
   const groupsKotlinBlock = groups
@@ -317,8 +317,8 @@ export async function downloadAndroidProjectZip(
   );
 
   const blob = await zip.generateAsync({ type: 'blob' });
-  const safeName = (config.appName.trim() || 'TurboBrowser').replace(/[^a-zA-Z0-9_-]/g, '');
-  const filename = `${safeName || 'TurboBrowser'}-android-apk-project.zip`;
+  const safeName = (config.appName.trim() || 'Ryft').replace(/[^a-zA-Z0-9_-]/g, '');
+  const filename = `${safeName || 'Ryft'}-android-apk-project.zip`;
 
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

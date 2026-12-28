@@ -67,12 +67,12 @@ export const SEARCH_ENGINES: Record<
 };
 
 export const ACCENT_SWATCHES = [
-  { name: 'Cobalt Blue', value: '#3B82F6' },
+  { name: 'Signal Vermilion', value: '#FF4D2A' },
+  { name: 'Cobalt Blue', value: '#2563EB' },
   { name: 'Electric Indigo', value: '#6366F1' },
   { name: 'Emerald Speed', value: '#10B981' },
-  { name: 'Sunset Amber', value: '#F59E0B' },
-  { name: 'Crimson Pulse', value: '#EF4444' },
-  { name: 'Slate Graphite', value: '#64748B' },
+  { name: 'Solar Amber', value: '#F59E0B' },
+  { name: 'Obsidian Slate', value: '#64748B' },
 ];
 
 export const GROUP_COLOR_SWATCHES = [
@@ -85,9 +85,9 @@ export const GROUP_COLOR_SWATCHES = [
 ];
 
 export const DEFAULT_CONFIG: BrowserConfig = {
-  appName: 'TurboBrowser',
-  packageId: 'com.turbobrowser.app',
-  accentColor: '#3B82F6',
+  appName: 'Ryft',
+  packageId: 'com.ryft.browser',
+  accentColor: '#FF4D2A',
   searchEngine: 'google',
   adBlockEnabled: true,
   popupBlockEnabled: true,
@@ -403,8 +403,8 @@ export function formatShortTime(ts: number): string {
 
 export function sanitizePackageId(pkg: string): string {
   const clean = pkg.toLowerCase().replace(/[^a-z0-9.]/g, '');
-  if (!clean.includes('.')) return 'com.turbobrowser.app';
-  return clean.replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '') || 'com.turbobrowser.app';
+  if (!clean.includes('.')) return 'com.ryft.browser';
+  return clean.replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '') || 'com.ryft.browser';
 }
 
 export function makeId(prefix: string): string {

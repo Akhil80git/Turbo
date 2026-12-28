@@ -62,7 +62,7 @@ import {
 import { SiteIcon } from './SiteIcon';
 import { PatternLockModal, type PatternLockMode } from './PatternLockModal';
 
-const LOGO_SRC = '/src/assets/images/turbobrowser_logo_1797941989591.jpg';
+const LOGO_SRC = '/src/assets/images/ryft_logo_mark_1798455940894.jpg';
 
 interface MobileBrowserFrameProps {
   config: BrowserConfig;
@@ -710,29 +710,29 @@ export function MobileBrowserFrame({
 
                 {/* Compact Centered Brand Hero */}
                 <div className="flex flex-col items-center pt-1.5 text-center">
-                  <div className="h-11 w-11 overflow-hidden rounded-2xl shadow-lg shadow-cyan-950/30 ring-1 ring-white/15">
+                  <div className="h-12 w-12 overflow-hidden rounded-[16px] bg-[#07080B] shadow-xl shadow-black/40 ring-1 ring-white/15">
                     {!logoFailed ? (
                       <img
                         src={LOGO_SRC}
                         alt={`${config.appName} logo`}
                         referrerPolicy="no-referrer"
                         onError={() => setLogoFailed(true)}
-                        className="h-full w-full scale-[1.2] object-cover"
+                        className="h-full w-full scale-[1.18] object-cover"
                       />
                     ) : (
                       <div
-                        className="flex h-full w-full items-center justify-center font-display text-lg font-bold text-white"
+                        className="flex h-full w-full items-center justify-center font-display text-lg font-extrabold text-white"
                         style={accentBgStyle}
                       >
-                        {(config.appName.trim()[0] || 'T').toUpperCase()}
+                        {(config.appName.trim()[0] || 'R').toUpperCase()}
                       </div>
                     )}
                   </div>
-                  <h2 className="mt-1.5 font-display text-xl font-bold leading-tight tracking-tight text-slate-900 dark:text-white">
-                    {config.appName.trim() || 'TurboBrowser'} v3
+                  <h2 className="mt-2 font-display text-[22px] font-extrabold leading-tight tracking-[-0.04em] text-slate-900 dark:text-white">
+                    {config.appName.trim() || 'Ryft'}
                   </h2>
-                  <p className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
-                    {activeTab.isIncognito ? 'Private session · No history' : 'v3.0 · Fast · Private · Ad-Free'}
+                  <p className="mt-0.5 text-[10.5px] font-medium text-slate-500 dark:text-zinc-400">
+                    {activeTab.isIncognito ? 'Private session · No history' : 'Superfast · Private · Ad-Free'}
                   </p>
                 </div>
 
@@ -1306,12 +1306,12 @@ export function MobileBrowserFrame({
                                 className="flex h-full w-full items-center justify-center font-bold text-white"
                                 style={{ backgroundColor: badgeColor }}
                               >
-                                T
+                                R
                               </div>
                             )}
                           </div>
                           <div className="font-display text-sm font-bold text-white">
-                            {config.appName.trim() || 'TurboBrowser'}
+                            {config.appName.trim() || 'Ryft'}
                           </div>
                           <div className="mt-1 text-[11px] text-slate-400">
                             {tab.isIncognito ? 'Private session' : `${quickSites.length} Speed Dial sites`}
@@ -1638,7 +1638,7 @@ export function MobileBrowserFrame({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between px-1 pb-1.5">
                     <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                      {config.appName.trim() || 'TurboBrowser'} Settings
+                      {config.appName.trim() || 'Ryft'} Settings
                     </h3>
                     <button
                       type="button"
