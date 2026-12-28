@@ -18,6 +18,8 @@ import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -322,6 +324,16 @@ class InstaStoryController(
             }
         }
         updateSaveButtonLabel()
+        updateDrawerStatusHint()
+    }
+
+    private fun updateDrawerStatusHint() {
+        if (!built || drawerMode != "media") return
+        drawerAction.text = when {
+            hasMusic() -> "♫ Music ON · Videos muted"
+            hasVideo() -> "Saves ${max(1L, computeExportDurationMs() / 1000L)}s MP4"
+            else -> "Drag to place · Photo & Video"
+        }
     }
 
     private fun updateSaveButtonLabel() {
@@ -332,6 +344,7 @@ class InstaStoryController(
     fun openOverlay() {
         if (!built) buildUi()
         isOpen = true
+        activity.volumeControlStream = AudioManager.STREAM_MUSIC
         overlayRoot.visibility = View.VISIBLE
         overlayRoot.bringToFront()
         refreshTheme()
@@ -501,6 +514,12 @@ class InstaStoryController(
         musicPlaying = false
         try {
             musicPlayer = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
                 setDataSource(activity, uri)
                 isLooping = true
                 setVolume(1f, 1f)
@@ -508,6 +527,7 @@ class InstaStoryController(
                     musicPrepared = true
                     musicDurationMs = max(1000, mp.duration)
                     if (musicStartMs in 1 until musicDurationMs) mp.seekTo(musicStartMs)
+                    mp.setVolume(1f, 1f)
                     if (autoPlay && isOpen) {
                         mp.start()
                         musicPlaying = true
@@ -1046,16 +1066,34 @@ class InstaStoryController(
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                         val u = layer.uri ?: return
                         try {
+                            layer.player?.release()
+                        } catch (_: Exception) {
+                        }
+                        layer.player = null
+                        try {
                             val mp = MediaPlayer().apply {
+                                setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                        .build()
+                                )
                                 setSurface(Surface(st))
                                 setDataSource(activity, u)
                                 isLooping = true
-                                val vol = if (!hasMusic() && layer.id == activeAudioVideoId) 1f else 0f
-                                setVolume(vol, vol)
+                                val initVol = if (!hasMusic() && layer.id == activeAudioVideoId) 1f else 0f
+                                setVolume(initVol, initVol)
                                 setOnPreparedListener { p ->
                                     if (layer.trimStartMs > 0L) p.seekTo(layer.trimStartMs.toInt())
+                                    val liveVol = if (!hasMusic() && layer.id == activeAudioVideoId) 1f else 0f
+                                    p.setVolume(liveVol, liveVol)
                                     if (isOpen) p.start()
+                                    activity.runOnUiThread {
+                                        syncVideoAudioVolumes()
+                                        updateLayerToolbar()
+                                    }
                                 }
+                                setOnErrorListener { _, _, _ -> true }
                                 prepareAsync()
                             }
                             layer.player = mp
@@ -2060,7 +2098,7 @@ class InstaStoryController(
             var tempFile: File? = null
             try {
                 tempFile = File(activity.cacheDir, "ryft_story_${System.currentTimeMillis()}.mp4")
-                exportStoryMp4(tempFile, snapshot, theme, exportDurMs, audioUri, audioStartMs) { pct ->
+                val hasAudioTrack = exportStoryMp4(tempFile, snapshot, theme, exportDurMs, audioUri, audioStartMs) { pct ->
                     activity.runOnUiThread { btnDownload.text = "$pct%" }
                 }
                 val savedName = saveMp4ToGallery(tempFile)
@@ -2068,7 +2106,8 @@ class InstaStoryController(
                     isExporting = false
                     btnDownload.isEnabled = true
                     updateSaveButtonLabel()
-                    Toast.makeText(activity, "Saved Story Video: $savedName", Toast.LENGTH_LONG).show()
+                    val msg = if (hasAudioTrack) "Saved Story Video (with audio): $savedName" else "Saved Story Video: $savedName"
+                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 activity.runOnUiThread {
@@ -2083,6 +2122,176 @@ class InstaStoryController(
         }.start()
     }
 
+    /**
+     * Transcodes any non-AAC local audio (MP3, WAV, OGG, FLAC) into a trimmed AAC (.m4a) file
+     * using pure Android MediaCodec so MediaMuxer can embed EVERY local song inside the MP4.
+     */
+    private fun transcodeAudioToAacFile(
+        srcUri: Uri,
+        startMs: Long,
+        durationMs: Long,
+        outFile: File
+    ): Boolean {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxStarted = false
+        try {
+            extractor.setDataSource(activity, srcUri, null)
+            var trackIdx = -1
+            var srcFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    trackIdx = i
+                    srcFormat = f
+                    break
+                }
+            }
+            if (trackIdx < 0 || srcFormat == null) return false
+            val srcMime = srcFormat.getString(MediaFormat.KEY_MIME) ?: return false
+            val sampleRate = if (srcFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) srcFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            val channels = (if (srcFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) srcFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2).coerceIn(1, 2)
+
+            extractor.selectTrack(trackIdx)
+            val startUs = max(0L, startMs * 1000L)
+            val endUs = startUs + max(1000L, durationMs * 1000L)
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+
+            val dec = MediaCodec.createDecoderByType(srcMime)
+            dec.configure(srcFormat, null, null, 0)
+            dec.start()
+            decoder = dec
+
+            val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+            }
+            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            enc.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            enc.start()
+            encoder = enc
+
+            val mx = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = mx
+            var muxAudioTrack = -1
+            var lastMuxPts = -1L
+
+            val decInfo = MediaCodec.BufferInfo()
+            val encInfo = MediaCodec.BufferInfo()
+            var srcDone = false
+            var decDone = false
+            var encDone = false
+
+            fun drainEncoder() {
+                while (true) {
+                    val outIdx = enc.dequeueOutputBuffer(encInfo, 0L)
+                    if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) break
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxStarted) {
+                            muxAudioTrack = mx.addTrack(enc.outputFormat)
+                            mx.start()
+                            muxStarted = true
+                        }
+                    } else if (outIdx >= 0) {
+                        val outBuf = enc.getOutputBuffer(outIdx)
+                        if (outBuf != null && encInfo.size > 0 && muxStarted && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            if (encInfo.presentationTimeUs > lastMuxPts) {
+                                lastMuxPts = encInfo.presentationTimeUs
+                                outBuf.position(encInfo.offset)
+                                outBuf.limit(encInfo.offset + encInfo.size)
+                                mx.writeSampleData(muxAudioTrack, outBuf, encInfo)
+                            }
+                        }
+                        enc.releaseOutputBuffer(outIdx, false)
+                        if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            encDone = true
+                            break
+                        }
+                    }
+                }
+            }
+
+            while (!encDone) {
+                if (!srcDone) {
+                    val inIdx = dec.dequeueInputBuffer(5_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = dec.getInputBuffer(inIdx)!!
+                        val size = extractor.readSampleData(inBuf, 0)
+                        val pts = extractor.sampleTime
+                        if (size < 0 || pts > endUs) {
+                            dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            srcDone = true
+                        } else {
+                            dec.queueInputBuffer(inIdx, 0, size, pts, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                if (!decDone) {
+                    val outIdx = dec.dequeueOutputBuffer(decInfo, 5_000L)
+                    if (outIdx >= 0) {
+                        val pcmBuf = dec.getOutputBuffer(outIdx)
+                        val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        if (pcmBuf != null && decInfo.size > 0 && decInfo.presentationTimeUs >= startUs) {
+                            val bytes = ByteArray(decInfo.size)
+                            pcmBuf.position(decInfo.offset)
+                            pcmBuf.limit(decInfo.offset + decInfo.size)
+                            pcmBuf.get(bytes)
+                            var offset = 0
+                            while (offset < bytes.size) {
+                                val encInIdx = enc.dequeueInputBuffer(10_000L)
+                                if (encInIdx >= 0) {
+                                    val encInBuf = enc.getInputBuffer(encInIdx)!!
+                                    encInBuf.clear()
+                                    val chunk = min(encInBuf.remaining(), bytes.size - offset)
+                                    encInBuf.put(bytes, offset, chunk)
+                                    val relPts = max(0L, decInfo.presentationTimeUs - startUs)
+                                    enc.queueInputBuffer(encInIdx, 0, chunk, relPts, 0)
+                                    offset += chunk
+                                }
+                                drainEncoder()
+                            }
+                        }
+                        dec.releaseOutputBuffer(outIdx, false)
+                        if (isEos) {
+                            decDone = true
+                            var eosQueued = false
+                            var tries = 0
+                            while (!eosQueued && tries < 200) {
+                                val encInIdx = enc.dequeueInputBuffer(10_000L)
+                                if (encInIdx >= 0) {
+                                    enc.queueInputBuffer(encInIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    eosQueued = true
+                                } else {
+                                    drainEncoder()
+                                    tries++
+                                }
+                            }
+                            if (!eosQueued) break
+                        }
+                    }
+                }
+                drainEncoder()
+            }
+            return muxStarted && outFile.exists() && outFile.length() > 0L
+        } catch (_: Exception) {
+            return false
+        } finally {
+            try { extractor.release() } catch (_: Exception) {}
+            try { decoder?.stop() } catch (_: Exception) {}
+            try { decoder?.release() } catch (_: Exception) {}
+            try { encoder?.stop() } catch (_: Exception) {}
+            try { encoder?.release() } catch (_: Exception) {}
+            if (muxStarted) try { muxer?.stop() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
+        }
+    }
+
     private fun exportStoryMp4(
         outFile: File,
         snapshot: List<LayerSnapshot>,
@@ -2091,7 +2300,7 @@ class InstaStoryController(
         audioSourceUri: Uri?,
         audioStartMs: Long,
         onProgress: (Int) -> Unit
-    ) {
+    ): Boolean {
         val outW = 720
         val outH = 1280
         val fps = 15 // ultra-fast reliable software-canvas encode on all Android devices
@@ -2112,26 +2321,57 @@ class InstaStoryController(
             }
         }
 
-        // Optional AAC audio extractor (Music takes strict priority over video audio!)
+        // Audio extractor: direct copy for AAC/M4A, or transcode MP3/WAV/OGG/FLAC -> AAC temp file
         var audioExtractor: MediaExtractor? = null
         var audioTrackIndex = -1
         var audioFormat: MediaFormat? = null
+        var tempAacFile: File? = null
+        var audioStartForCopyMs = audioStartMs
         if (audioSourceUri != null) {
             try {
                 val ex = MediaExtractor().apply { setDataSource(activity, audioSourceUri, null) }
+                var foundMime = ""
+                var foundAnyAudio = false
                 for (i in 0 until ex.trackCount) {
                     val f = ex.getTrackFormat(i)
                     val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
-                    // MediaMuxer MP4 supports AAC (audio/mp4a-latm) directly without re-encoding
                     if (mime.startsWith("audio/mp4a")) {
                         ex.selectTrack(i)
                         audioExtractor = ex
                         audioTrackIndex = i
                         audioFormat = f
+                        foundMime = mime
+                        foundAnyAudio = true
                         break
+                    } else if (mime.startsWith("audio/")) {
+                        foundAnyAudio = true
                     }
                 }
-                if (audioTrackIndex < 0) ex.release()
+                if (audioTrackIndex < 0) {
+                    ex.release()
+                    if (foundAnyAudio && !foundMime.startsWith("audio/mp4a")) {
+                        val tAac = File(activity.cacheDir, "ryft_audio_${System.currentTimeMillis()}.m4a")
+                        if (transcodeAudioToAacFile(audioSourceUri, audioStartMs, durationMs, tAac)) {
+                            tempAacFile = tAac
+                            val ex2 = MediaExtractor().apply { setDataSource(tAac.absolutePath) }
+                            for (i in 0 until ex2.trackCount) {
+                                val f = ex2.getTrackFormat(i)
+                                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                                if (mime.startsWith("audio/mp4a")) {
+                                    ex2.selectTrack(i)
+                                    audioExtractor = ex2
+                                    audioTrackIndex = i
+                                    audioFormat = f
+                                    audioStartForCopyMs = 0L
+                                    break
+                                }
+                            }
+                            if (audioTrackIndex < 0) ex2.release()
+                        } else {
+                            tAac.delete()
+                        }
+                    }
+                }
             } catch (_: Exception) {
             }
         }
@@ -2229,8 +2469,9 @@ class InstaStoryController(
                 drain(true)
 
                 // Copy trimmed AAC audio samples if available
+                var wroteAudio = false
                 if (muxStarted && muxAudioTrack >= 0 && audioExtractor != null) {
-                    val startUs = audioStartMs * 1000L
+                    val startUs = audioStartForCopyMs * 1000L
                     val endUs = startUs + durationMs * 1000L
                     audioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                     val aBuf = ByteBuffer.allocate(256 * 1024)
@@ -2250,12 +2491,14 @@ class InstaStoryController(
                                 aInfo.presentationTimeUs = relPts
                                 aInfo.flags = audioExtractor.sampleFlags
                                 muxer.writeSampleData(muxAudioTrack, aBuf, aInfo)
+                                wroteAudio = true
                             }
                         }
                         audioExtractor.advance()
                     }
                 }
                 onProgress(100)
+                return wroteAudio
             } finally {
                 cachedVidFrames.values.forEach { b ->
                     if (b != null && !b.isRecycled) try { b.recycle() } catch (_: Exception) {}
@@ -2266,6 +2509,7 @@ class InstaStoryController(
             photoCache.values.forEach { try { it.recycle() } catch (_: Exception) {} }
             retrievers.values.forEach { try { it.release() } catch (_: Exception) {} }
             try { audioExtractor?.release() } catch (_: Exception) {}
+            try { tempAacFile?.delete() } catch (_: Exception) {}
             try { codec.stop() } catch (_: Exception) {}
             try { codec.release() } catch (_: Exception) {}
             try { inputSurface?.release() } catch (_: Exception) {}
