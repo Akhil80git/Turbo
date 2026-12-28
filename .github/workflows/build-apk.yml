@@ -1,4 +1,4 @@
-name: Build TurboBrowser APK
+name: Build Ryft APK
 
 on:
   push:
@@ -24,7 +24,7 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Verify v3.5 Source
+      - name: Verify Ryft v4.0 Source
         run: |
           grep -E "applicationId|versionCode|versionName|aria2c" android-project/app/build.gradle.kts
           cat android-project/app/src/main/res/values/strings.xml
@@ -46,14 +46,14 @@ jobs:
             exit 1
           fi
 
-      - name: Rename APK to TurboBrowser-v3.5-NEW.apk
+      - name: Rename APK to Ryft-v4.0-NEW.apk
         run: |
-          cp android-project/app/build/outputs/apk/debug/app-debug.apk android-project/app/build/outputs/apk/debug/TurboBrowser-v3.5-NEW.apk
-          ls -lh android-project/app/build/outputs/apk/debug/TurboBrowser-v3.5-NEW.apk
+          cp android-project/app/build/outputs/apk/debug/app-debug.apk android-project/app/build/outputs/apk/debug/Ryft-v4.0-NEW.apk
+          ls -lh android-project/app/build/outputs/apk/debug/Ryft-v4.0-NEW.apk
 
-      - name: Upload TurboBrowser v3.5 APK
+      - name: Upload Ryft v4.0 APK
         uses: actions/upload-artifact@v4
         with:
-          name: TurboBrowser-v3.5-apk
-          path: android-project/app/build/outputs/apk/debug/TurboBrowser-v3.5-NEW.apk
+          name: Ryft-v4.0-apk
+          path: android-project/app/build/outputs/apk/debug/Ryft-v4.0-NEW.apk
           retention-days: 30

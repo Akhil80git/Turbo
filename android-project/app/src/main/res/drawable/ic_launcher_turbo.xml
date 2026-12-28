@@ -4,13 +4,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Matte obsidian base -->
     <path
-        android:fillColor="#0B0F17"
+        android:fillColor="#07080B"
         android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle inner squircle bevel -->
     <path
-        android:fillColor="#3B82F6"
-        android:pathData="M24,34 L84,34 L77,46 L60,46 L48,80 L36,80 L48,46 L24,46 Z" />
+        android:fillColor="#11131A"
+        android:pathData="M24,14 H84 A10,10 0 0 1 94,24 V84 A10,10 0 0 1 84,94 H24 A10,10 0 0 1 14,84 V24 A10,10 0 0 1 24,14 Z" />
+    <!-- Ryft outer white folded-R blade -->
     <path
-        android:fillColor="#38BDF8"
-        android:pathData="M56,54 L82,54 L66,76 L58,76 L69,62 L52,62 Z" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,78 L36,34 L82,26 L56,50 L80,76 L64,78 L46,56 L38,78 Z" />
+    <!-- Ryft Signal Vermilion inner core blade -->
+    <path
+        android:fillColor="#FF4D2A"
+        android:pathData="M41,42 L72,33 L49,54 L68,72 L57,72 L42,56 L49,47 L38,51 Z" />
 </vector>

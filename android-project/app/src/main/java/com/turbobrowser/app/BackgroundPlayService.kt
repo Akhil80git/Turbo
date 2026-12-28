@@ -157,7 +157,7 @@ class BackgroundPlayService : Service() {
             .setSmallIcon(if (isMusicMode) R.drawable.ic_youtube_music else R.drawable.ic_launcher_turbo)
             .setContentTitle(currentTitle)
             .setContentText(currentArtist)
-            .setSubText(if (isMusicMode) "TurboBrowser Music" else null)
+            .setSubText(if (isMusicMode) "Ryft Music" else null)
             .setOngoing(currentIsPlaying)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

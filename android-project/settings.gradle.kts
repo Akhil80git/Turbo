@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TurboBrowser"
+rootProject.name = "Ryft"
 include(":app")

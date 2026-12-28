@@ -64,7 +64,10 @@ function escapeKotlinString(value: string): string {
 }
 
 function applyPackage(source: string, pkg: string): string {
-  return source.replaceAll('com.turbobrowser.app', pkg);
+  return source
+    .replaceAll('com.turbobrowser.app', pkg)
+    .replaceAll('com.turbobrowser.v3', pkg)
+    .replaceAll('com.ryft.browser', pkg);
 }
 
 function fileNameOf(globPath: string): string {
@@ -100,15 +103,14 @@ export function generateAndroidProjectFiles(
     .join(',\n');
 
   const workflowYaml = workflowRaw
+    .replaceAll('Build Ryft APK', `Build ${appName} APK`)
+    .replaceAll('Upload Ryft v4.0 APK', `Upload ${appName} v4.0 APK`)
+    .replaceAll('Ryft-v4.0-apk', `${safeSlug}-v4.0-apk`)
+    .replaceAll('Ryft-v4.0-NEW.apk', `${safeSlug}-v4.0-NEW.apk`)
     .replaceAll('Build TurboBrowser APK', `Build ${appName} APK`)
     .replaceAll('Upload TurboBrowser APK', `Upload ${appName} APK`)
-    .replaceAll('TurboBrowser-v3.1-apk', `${safeSlug}-v3.1-apk`)
-    .replaceAll('TurboBrowser-v3.1-NEW.apk', `${safeSlug}-v3.1-NEW.apk`)
-    .replaceAll('TurboBrowser-v3-apk', `${safeSlug}-v3.1-apk`)
-    .replaceAll('TurboBrowser-v3-NEW.apk', `${safeSlug}-v3.1-NEW.apk`)
-    .replaceAll('TurboBrowser-v2.1-debug-apk', `${safeSlug}-v3.1-apk`)
-    .replaceAll('TurboBrowser-v2-debug-apk', `${safeSlug}-v3.1-apk`)
-    .replaceAll('TurboBrowser-debug-apk', `${safeSlug}-v3.1-apk`);
+    .replaceAll('TurboBrowser-v3.5-apk', `${safeSlug}-v4.0-apk`)
+    .replaceAll('TurboBrowser-v3.5-NEW.apk', `${safeSlug}-v4.0-NEW.apk`);
 
   const kotlinFiles: GeneratedFile[] = Object.entries(kotlinModules)
     .sort(([a], [b]) => {
@@ -223,22 +225,29 @@ Package ID: \`${pkg}\`
       path: 'android-project/app/build.gradle.kts',
       language: 'gradle',
       label: 'app/build.gradle.kts',
-      summary: `Android SDK 34 app build file configured for ${pkg}.`,
-      content: applyPackage(appGradleRaw, pkg),
+      summary: `Android SDK 34 app build file configured with unique applicationId "${pkg}".`,
+      content: appGradleRaw
+        .replace(/namespace\s*=\s*"[^"]+"/, `namespace = "${pkg}"`)
+        .replace(/applicationId\s*=\s*"[^"]+"/, `applicationId = "${pkg}"`),
     },
     {
       path: 'android-project/app/src/main/res/values/strings.xml',
       language: 'xml',
       label: 'strings.xml',
       summary: `Sets the installed Android app name to "${appName}".`,
-      content: stringsXmlRaw.replace('TurboBrowser', escapeXml(appName)),
+      content: stringsXmlRaw.replace(
+        /<string name="app_name">[^<]*<\/string>/,
+        `<string name="app_name">${escapeXml(appName)}</string>`
+      ),
     },
     {
       path: 'android-project/app/src/main/res/values/colors.xml',
       language: 'xml',
       label: 'colors.xml',
       summary: `Applies custom accent color (${accent}) and base theme tokens.`,
-      content: colorsXmlRaw.replace('#3B82F6', accent),
+      content: colorsXmlRaw
+        .replace('#FF4D2A', accent)
+        .replace('#3B82F6', accent),
     },
     {
       path: 'android-project/app/src/main/res/values/themes.xml',
@@ -253,7 +262,10 @@ Package ID: \`${pkg}\`
       language: 'gradle',
       label: 'settings.gradle.kts',
       summary: 'Gradle project name and repository configuration.',
-      content: settingsGradleRaw.replace('TurboBrowser', escapeKotlinString(appName)),
+      content: settingsGradleRaw.replace(
+        /rootProject\.name\s*=\s*"[^"]+"/,
+        `rootProject.name = "${escapeKotlinString(appName)}"`
+      ),
     },
     {
       path: 'android-project/build.gradle.kts',

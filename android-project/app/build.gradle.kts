@@ -8,11 +8,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.turbobrowser.v3"
+        applicationId = "com.ryft.browser"
         minSdk = 24
         targetSdk = 34
-        versionCode = 35
-        versionName = "3.5.0"
+        versionCode = 40
+        versionName = "4.0.0"
 
         ndk {
             abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))

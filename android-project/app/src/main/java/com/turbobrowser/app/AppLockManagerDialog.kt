@@ -158,7 +158,7 @@ class AppLockManagerDialog(
             setTextColor(textPrimary)
         })
         masterText.addView(TextView(activity).apply {
-            text = "Uses your same 3×3 TurboBrowser pattern"
+            text = "Uses your same 3×3 Ryft pattern"
             textSize = 11.5f
             setTextColor(textSecondary)
         })

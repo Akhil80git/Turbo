@@ -741,7 +741,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="18dp"
                 android:letterSpacing="-0.02"
-                android:text="TurboBrowser Locked"
+                android:text="Ryft Locked"
                 android:textColor="@color/tb_text_primary"
                 android:textSize="22sp"
                 android:textStyle="bold" />

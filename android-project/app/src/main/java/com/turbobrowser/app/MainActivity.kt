@@ -4177,7 +4177,7 @@ class MainActivity : AppCompatActivity() {
                 renderSettingsOverlayItems()
                 Toast.makeText(this, "Default Desktop Mode ${if (store.desktopMode) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
             },
-            Triple("App Lock (Pattern)", "Protect TurboBrowser with 3×3 pattern", lockStatus) to {
+            Triple("App Lock (Pattern)", "Protect Ryft with 3×3 pattern", lockStatus) to {
                 closeSettingsOverlay()
                 handleAppLockMenuAction()
             },
